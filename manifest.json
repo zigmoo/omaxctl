@@ -6,11 +6,10 @@
   "author": "Jason Benjamin Ziegler Sr",
   "license": "Apache-2.0",
   "description": "Audit the accounts you follow on X and prune inactive ones in paced, cancelable, backed-up batches through x_tool.",
-  "kinds": [
-    "bar-widget"
-  ],
+  "kinds": ["bar-widget", "service"],
   "entryPoints": {
-    "barWidget": "BarWidget.qml"
+    "barWidget": "BarWidget.qml",
+    "service": "Panel.qml"
   },
   "barWidget": {
     "displayName": "OmaXCtl",

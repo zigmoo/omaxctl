@@ -6,6 +6,7 @@ import Quickshell.Hyprland
 import qs.Commons
 import qs.Commons as Commons
 import qs.Ui
+import "BarServiceBridge.js" as BarServiceBridge
 
 // OmaXCtl control window. Account selector, filter form, selected count,
 // Unfollow (a countdown with Cancel while a batch runs), compact inspectable
@@ -21,17 +22,18 @@ Item {
   readonly property string moduleName: "moo.omaxctl"
   property QtObject bar: null
   property var settings: ({})
-  property var anchorItem: null
   property var hostWidget: null
+  property var widgetHosts: []
+  property var bridgePublication: null
   readonly property bool opened: window.visible
-  readonly property bool popoutSwitchClosing: false
 
   function setting(name, fallback) {
     var value = settings ? settings[name] : undefined
     return value === undefined || value === null ? fallback : value
   }
 
-  readonly property string xTool: Quickshell.env("HOME") + "/dil/toolbox/bin/x_tool"
+  readonly property string toolboxBin: Quickshell.env("DIL_BIN_ROOT") || Quickshell.env("HOME") + "/dil/toolbox/bin"
+  readonly property string xTool: toolboxBin + "/x_tool"
   readonly property string reviewer: "OmaXCtl:" + (Quickshell.env("USER") || "operator")
 
   readonly property color fg: Commons.Color.popups.text
@@ -61,12 +63,16 @@ Item {
   property string message: ""
   property bool failed: false
   property bool loading: false
+  property bool viewPending: false
 
   readonly property var unitDays: ({ days: 1, weeks: 7, months: 30 })
   readonly property real inactiveDays: Math.round(windowValue * unitDays[windowUnit])
   readonly property var account: accounts.find(function(a) { return a.id === accountId }) || null
+  readonly property bool evidenceEnabled: verified || likely
+  readonly property string viewKey: JSON.stringify([accountId, scanId, inactiveDays, minFollowers, verified, likely])
   readonly property bool runActive: !!run && ["starting", "running", "cancelling"].indexOf(run.state) !== -1
   readonly property bool auditActive: !!audit && ["starting", "running", "cancelling"].indexOf(audit.state) !== -1
+  readonly property bool auditLaunching: actionProc.running && actionProc.actionName === "audit-run"
   readonly property int selectedCount: view ? view.counts.selected : 0
   readonly property var shownRows: onlySelected ? rows.filter(function(r) { return r.eligible }) : rows
 
@@ -74,6 +80,11 @@ Item {
   // Omarchy-owned component whose text format this plugin cannot set.
   function plain(value) { return String(value === undefined || value === null ? "" : value).replace(/[<>&]/g, "") }
   function t(key) { return strings.t(key) }
+  function accountLabel(entry) {
+    const handle = entry.handle ? "@" + plain(entry.handle) : ""
+    const name = plain(entry.name || entry.display_name)
+    return name && handle ? name + " · " + handle : name || handle || t("account.unknown")
+  }
 
   function persist(values) {
     var entry = { id: root.moduleName }
@@ -85,41 +96,56 @@ Item {
       root.bar.shell.updateEntryInline(root.moduleName, entry)
   }
 
-  function filterArgs() {
+  function filterArgs(forView) {
     var args = ["--inactive-days", String(inactiveDays), "--min-followers", String(minFollowers)]
     if (likely) args.push("--likely-inactive")
-    if (!verified) args.push("--no-verified-inactive")
+    if (!verified && (likely || !forView)) args.push("--no-verified-inactive")
     return args
   }
 
   function run_(proc, args) {
     if (proc.running) return false
-    proc.command = [root.xTool, "following"].concat(args)
+    proc.environment = { PATH: root.toolboxBin + ":" + Quickshell.env("PATH") }
+    proc.command = ["env", root.xTool, "following"].concat(args)
     proc.running = true
     return true
   }
 
   function refreshAccounts() { run_(accountsProc, ["accounts"]) }
   function refreshView() {
-    if (!scanId || !(verified || likely)) return
+    if (!accountId || !scanId) { loading = false; return }
     loading = true
-    run_(viewProc, ["accounts", "--scan-id", scanId, "--account-id", accountId].concat(filterArgs()))
+    if (viewProc.running) { viewPending = true; return }
+    viewPending = false
+    viewProc.requestKey = viewKey
+    run_(viewProc, ["accounts", "--scan-id", scanId, "--account-id", accountId].concat(filterArgs(true)))
   }
   function refreshStatus() {
     if (!accountId) return
-    run_(statusProc, ["prune-status", "--account-id", accountId, "--tail", "5"])
-    run_(auditProc, ["audit-status", "--account-id", accountId])
+    if (!statusProc.running) {
+      statusProc.requestAccount = accountId
+      run_(statusProc, ["prune-status", "--account-id", accountId, "--tail", "5"])
+    }
+    if (!auditProc.running) {
+      auditProc.requestAccount = accountId
+      run_(auditProc, ["audit-status", "--account-id", accountId])
+    }
   }
   function refreshHistory() { if (accountId) run_(historyProc, ["backups", "--account-id", accountId]) }
   function showBackup(id) { run_(backupProc, ["backup-show", "--account-id", accountId, "--backup-id", id]) }
 
-  function chooseAccount(id) {
+  function chooseAccount(id, preferredScan) {
     var found = accounts.find(function(a) { return a.id === id })
     if (!found) return
-    accountId = found.id
-    scanId = found.default_scan_id
-    persist({ accountId: accountId, scanId: scanId })
-    view = null; rows = []; run = null; audit = null; history = []; backup = null
+    const saved = (found.scans || []).find(function(scan) { return scan.scan_id === preferredScan })
+    const nextScan = saved ? saved.scan_id : found.default_scan_id || ""
+    if (accountId !== found.id || scanId !== nextScan) {
+      accountId = found.id
+      scanId = nextScan
+      view = null; rows = []; run = null; audit = null; history = []; backup = null
+      armed = false; message = ""; failed = false
+      persist({ accountId: accountId, scanId: scanId })
+    }
     refreshView(); refreshStatus(); refreshHistory()
   }
 
@@ -129,24 +155,33 @@ Item {
     viewDebounce.restart()
   }
 
+  function runAction(args) {
+    if (actionProc.running) return false
+    actionProc.actionName = args[0]
+    actionProc.requestAccount = accountId
+    return run_(actionProc, args)
+  }
+
   function unfollow() {
-    if (runActive || selectedCount === 0) return
+    if (actionProc.running || runActive || selectedCount === 0 || !evidenceEnabled) return
     if (!armed) { armed = true; return }
     armed = false
     message = t("status.starting"); failed = false
-    run_(actionProc, ["prune-run", "--scan-id", scanId, "--account-id", accountId]
+    runAction(["prune-run", "--scan-id", scanId, "--account-id", accountId]
       .concat(filterArgs())
       .concat(["--target-id", "new", "--reviewer", reviewer, "--max-actions", String(Math.min(selectedCount, 1000))]))
   }
-  function cancelRun() { if (run) run_(actionProc, ["prune-cancel", "--run-id", run.run_id]) }
+  function cancelRun() { if (run) runAction(["prune-cancel", "--run-id", run.run_id]) }
   function startAudit() {
-    if (!account) return
-    message = t("status.auditStarting"); failed = false
-    run_(actionProc, ["audit-run", "--scan-id", scanId, "--account-id", accountId, "--account-handle", account.handle, "--target-id", "new"])
+    if (!account || !scanId || loading || auditActive) return
+    if (runAction(["audit-run", "--scan-id", scanId, "--account-id", accountId, "--account-handle", account.handle, "--target-id", "new"])) {
+      message = t("status.auditStarting")
+      failed = false
+    }
   }
-  function stopAudit() { if (audit) run_(actionProc, ["audit-cancel", "--audit-id", audit.audit_id]) }
+  function stopAudit() { if (auditActive) runAction(["audit-cancel", "--audit-id", audit.audit_id]) }
   function setKeep(row, keep) {
-    run_(actionProc, ["whitelist", "--account-id", accountId, keep ? "--add" : "--remove", row.id, "--reason", "OmaXCtl keep list"])
+    runAction(["whitelist", "--account-id", accountId, keep ? "--add" : "--remove", row.id, "--reason", "OmaXCtl keep list"])
   }
 
   function ageText(days) {
@@ -200,9 +235,10 @@ Item {
   }
   function unfollowNow(row) {
     menuRow = null
+    if (actionProc.running || !evidenceEnabled) return
     if (runActive) { failed = true; message = t("menu.busy"); return }
     message = strings.t("status.unfollowOne").arg(row.handle); failed = false
-    run_(actionProc, ["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
+    runAction(["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
       "--max-actions", "1", "--target-id", "new", "--reviewer", reviewer].concat(filterArgs()))
   }
 
@@ -213,48 +249,108 @@ Item {
     persist({ windowWidth: expandedWidth, windowHeight: expandedHeight })
   }
 
-  function open() { refreshAccounts(); window.visible = true }
-  function close() { armed = false; menuRow = null; rememberSize(); window.visible = false }
+  function useHost(widget) {
+    hostWidget = widget
+    bar = widget ? widget.bar : null
+    if (widget) settings = widget.settings || ({})
+  }
+  function attach(widget) {
+    if (widgetHosts.indexOf(widget) === -1) widgetHosts = widgetHosts.concat([widget])
+    if (!hostWidget || hostWidget === widget) useHost(widget)
+  }
+  function detach(widget) {
+    widgetHosts = widgetHosts.filter(function(host) { return host && host !== widget })
+    if (hostWidget === widget) useHost(widgetHosts[0] || null)
+  }
+  function openFor(widget) { useHost(widget); open() }
+  function open() { window.visible = true; refreshAccounts() }
+  function close() { armed = false; menuRow = null; if (window.visible) rememberSize(); window.visible = false }
   function toggle() { if (root.opened) root.close(); else root.open() }
-  function closeForPopoutSwitch() {}
+
+  Component.onCompleted: bridgePublication = BarServiceBridge.publish(widgetControls)
+  Component.onDestruction: BarServiceBridge.clear(bridgePublication)
+  QtObject {
+    id: widgetControls
+    readonly property bool opened: root.opened
+    readonly property bool runActive: root.runActive
+    function attach(widget) { root.attach(widget) }
+    function detach(widget) { root.detach(widget) }
+    function openFor(widget) { root.openFor(widget) }
+    function close() { root.close() }
+  }
+  IpcHandler {
+    target: root.moduleName
+    function open(): void { root.open() }
+    function close(): void { root.close() }
+    function show(): void { root.open() }
+    function hide(): void { root.close() }
+    function toggle(): void { root.toggle() }
+    function status(): string {
+      return JSON.stringify({opened: root.opened, mapped: window.backingWindowVisible,
+                             accountHandle: root.account ? root.account.handle : "", rows: root.rows.length,
+                             loading: root.loading, auditLaunching: root.auditLaunching,
+                             auditState: root.audit ? root.audit.state : "", failed: root.failed,
+                             message: root.message || (root.audit ? root.audit.last_error || "" : "")})
+    }
+  }
 
   Translations { id: strings; directory: Qt.resolvedUrl("i18n") }
 
   // ---- Commands
   Process {
     id: accountsProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
-        try {
-          root.accounts = JSON.parse(text).accounts || []
-          if (!root.account && root.accounts.length) root.chooseAccount(root.accounts[0].id)
-          else { root.refreshView(); root.refreshStatus(); root.refreshHistory() }
-        } catch (e) { root.failed = true; root.message = root.t("error.accounts") }
+    stdout: StdioCollector { id: accountsOut; waitForEnd: true }
+    stderr: StdioCollector { id: accountsErr; waitForEnd: true }
+    onExited: function(code) {
+      try {
+        if (code !== 0) throw new Error("accounts command failed")
+        const entries = JSON.parse(accountsOut.text).accounts
+        if (!Array.isArray(entries)) throw new Error("account list missing")
+        root.accounts = entries
+        const selected = root.account || root.accounts[0]
+        if (selected) root.chooseAccount(selected.id, root.scanId)
+        else { root.view = null; root.rows = []; root.run = null; root.audit = null; root.loading = false }
+      } catch (error) {
+        root.failed = true
+        root.message = accountsErr.text.trim() || root.t("error.accounts")
       }
     }
   }
   Process {
     id: viewProc
-    stdout: StdioCollector {
-      waitForEnd: true
-      onStreamFinished: {
+    property string requestKey: ""
+    stdout: StdioCollector { id: viewOut; waitForEnd: true }
+    stderr: StdioCollector { id: viewErr; waitForEnd: true }
+    onExited: function(code) {
+      if (requestKey === root.viewKey) {
         root.loading = false
         try {
-          var data = JSON.parse(text)
+          if (code !== 0) throw new Error("view command failed")
+          const data = JSON.parse(viewOut.text)
+          if (!root.evidenceEnabled) {
+            data.counts.selected = 0
+            data.counts.selected_verified = 0
+            data.counts.selected_likely = 0
+            for (const row of data.rows) row.eligible = false
+          }
           root.view = data
-          root.rows = data.rows || []
+          root.rows = data.rows
           if (data.active_run) root.run = data.active_run
-        } catch (e) { root.failed = true; root.message = root.t("error.view") }
+        } catch (error) {
+          root.failed = true
+          root.message = viewErr.text.trim() || root.t("error.view")
+        }
       }
+      if (root.viewPending) Qt.callLater(root.refreshView)
     }
-    stderr: StdioCollector { id: viewErr; waitForEnd: true }
   }
   Process {
     id: statusProc
+    property string requestAccount: ""
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
+        if (statusProc.requestAccount !== root.accountId) return
         try {
           var was = root.runActive
           root.run = JSON.parse(text).run
@@ -265,9 +361,19 @@ Item {
   }
   Process {
     id: auditProc
+    property string requestAccount: ""
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: { try { root.audit = JSON.parse(text).audit } catch (e) {} }
+      onStreamFinished: {
+        if (auditProc.requestAccount !== root.accountId) return
+        try {
+          const previous = root.audit
+          const latest = JSON.parse(text).audit
+          if (previous && (!latest || latest.updated_at < previous.updated_at)) return
+          root.audit = latest
+          if (previous && latest && latest.updated_at !== previous.updated_at) root.refreshView()
+        } catch (error) {}
+      }
     }
   }
   Process {
@@ -286,12 +392,33 @@ Item {
   }
   Process {
     id: actionProc
+    property string actionName: ""
+    property string requestAccount: ""
     stdout: StdioCollector { id: actionOut; waitForEnd: true }
     stderr: StdioCollector { id: actionErr; waitForEnd: true }
     onExited: function(code) {
-      if (code === 0) { root.failed = false; root.message = "" }
-      else { root.failed = true; root.message = String(actionErr.text).replace(/^ERR \| x_tool following \| /, "").trim() }
-      root.refreshStatus(); root.refreshView(); root.refreshHistory()
+      if (requestAccount !== root.accountId) return
+      if (code === 0) {
+        root.failed = false
+        root.message = ""
+        if (actionName === "audit-run" || actionName === "audit-cancel") {
+          try {
+            const result = JSON.parse(actionOut.text)
+            root.audit = result.audit || result
+          } catch (error) {
+            root.failed = true
+            root.message = root.t("error.auditStatus")
+          }
+        }
+      } else {
+        root.failed = true
+        root.message = actionErr.text.replace(/^ERR \| x_tool following \| /, "").trim() || root.t("error.action")
+      }
+      root.refreshStatus()
+      if (code === 0 && actionName !== "audit-run" && actionName !== "audit-cancel") {
+        root.refreshView()
+        root.refreshHistory()
+      }
     }
   }
 
@@ -299,13 +426,10 @@ Item {
   // Polls only while the panel is open: fast while a batch counts down,
   // slower while the audit is still filling in the list.
   Timer {
-    interval: root.runActive ? 3000 : 20000
+    interval: root.auditActive ? 2000 : root.runActive ? 3000 : 20000
     repeat: true
     running: root.opened && !!root.accountId
-    onTriggered: {
-      root.refreshStatus()
-      if (root.auditActive || !root.runActive) root.refreshView()
-    }
+    onTriggered: root.refreshStatus()
   }
 
   // ---- View
@@ -425,6 +549,7 @@ Item {
     color: Commons.Color.popups.background
 
     onVisibleChanged: if (visible) floatWindow.restart()
+    onClosed: root.close()
 
     Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: window.visible; onActivated: root.setScale(root.scalePercent + 10) }
     Shortcut { sequence: "Ctrl+-"; enabled: window.visible; onActivated: root.setScale(root.scalePercent - 10) }
@@ -438,7 +563,7 @@ Item {
       id: floatWindow
       interval: 100
       onTriggered: {
-        if (!window.visible || Quickshell.env("QT_QPA_PLATFORM").indexOf("offscreen") !== -1) return
+        if (!window.visible || (Quickshell.env("QT_QPA_PLATFORM") || "").includes("offscreen")) return
         Hyprland.dispatch('(function() local w=hl.get_window("title:^OmaXCtl$"); if not w then return hl.dsp.no_op() end; '
           + 'local m=w.monitor; if not m then return hl.dsp.no_op() end; '
           + 'local width,height=m.width/m.scale,m.height/m.scale; '
@@ -561,10 +686,14 @@ Item {
           spacing: Style.space(12)
 
           Dropdown {
+            objectName: "xAccountPicker"
             width: Style.space(220)
             showLabel: false
-            value: root.accountId
-            options: root.accounts.map(function(a) { return { value: a.id, label: "@" + root.plain(a.handle) } })
+            value: root.account ? root.account.id : ""
+            options: root.accounts.length ? root.accounts.map(function(entry) {
+              return { value: entry.id, label: root.accountLabel(entry) }
+            }) : [{ value: "", label: root.t(accountsProc.running ? "account.loading" : "account.none") }]
+            enabled: root.accounts.length > 0
             onChanged: function(value) { root.chooseAccount(value) }
           }
           Label {
@@ -579,12 +708,23 @@ Item {
               : root.t("audit.none")
           }
           Button {
+            objectName: "startAuditButton"
             anchors.verticalCenter: parent.verticalCenter
             bordered: true
-            text: root.auditActive ? root.t("audit.stop") : root.t("audit.start")
-            enabled: !!root.account
+            text: root.auditLaunching ? root.t("audit.starting") : root.t(root.auditActive ? "audit.stop" : "audit.start")
+            enabled: !actionProc.running && (root.auditActive || (!!root.account && !!root.scanId && !root.loading))
             onClicked: root.auditActive ? root.stopAudit() : root.startAudit()
           }
+        }
+
+        Label {
+          objectName: "xOperationStatus"
+          width: parent.width
+          visible: text !== ""
+          color: root.failed || (root.audit && root.audit.state === "halted") ? root.accent : root.dim
+          wrapMode: Text.Wrap
+          maximumLineCount: 2
+          text: root.message || (root.audit ? root.audit.last_error || "" : "")
         }
 
         ButtonGroup {
@@ -721,14 +861,6 @@ Item {
               .arg(Commons.I18n.formatNumber(root.run.confirmed)).arg(Commons.I18n.formatNumber(root.run.skipped))
               .arg(Commons.I18n.formatNumber(root.run.failed)).arg(root.run.halt_reason ? root.plain(root.run.halt_reason) : "") : ""
           }
-          Label {
-            width: parent.width
-            visible: root.message !== ""
-            color: root.failed ? root.accent : root.dim
-            wrapMode: Text.Wrap
-            text: root.message
-          }
-
           PanelSeparator { width: parent.width }
 
           Row {
