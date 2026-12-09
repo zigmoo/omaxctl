@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls as Controls
+import QtCore
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
@@ -231,6 +232,14 @@ Item {
     if (days >= 60) return strings.t("age.months").arg(Commons.I18n.formatNumber(Math.floor(days / 30)))
     return strings.t("age.days").arg(Commons.I18n.formatNumber(Math.floor(days)))
   }
+  function followersText(count) {
+    if (!Number.isFinite(count)) return "—"
+    const format = Commons.I18n.formatNumber
+    if (count <= 1000) return format(count)
+    const millions = count >= 999950
+    const compact = Math.round(count * 10 / (millions ? 1000000 : 1000)) / 10
+    return t(millions ? "followers.millions" : "followers.thousands").arg(format(compact, compact % 1 ? 1 : 0))
+  }
   function flags(row) {
     var out = []
     if (row.follows_you) out.push("󰁔")      // mutual
@@ -241,8 +250,17 @@ Item {
     else if (row.activity_status !== "complete") out.push("?")
     return out.join(" ")
   }
-  function reasonText(reasons) {
-    return reasons.map(function(r) { var s = strings.t("reason." + r); return s === "reason." + r ? r : s }).join(", ")
+  function selectionReason(row) {
+    if (row.eligible) return ""
+    const reasons = row.reasons.map(function(reason) {
+      if (reason === "mutual_or_unknown" && row.follows_you === true) return t("reason.follows_you")
+      if (reason === "protected_or_unknown" && row.protected === true) return t("reason.protected")
+      const key = "reason." + reason
+      const label = t(key)
+      return label === key ? reason.replace(/_/g, " ") : label
+    })
+    if (!evidenceEnabled) reasons.unshift(t("reason.evidence_filters_off"))
+    return reasons.length ? t("row.reasons").arg(reasons.join(" · ")) : ""
   }
   function dateText(iso) {
     if (!iso) return "—"
@@ -255,11 +273,13 @@ Item {
   readonly property size compactLayoutSize: Qt.size(860, 660)
   property int expandedWidth: setting("windowWidth", openingSize.width)
   property int expandedHeight: setting("windowHeight", openingSize.height)
+  property bool collapsed: false
+  readonly property int collapsedHeight: Math.ceil(titleBar.height)
   // Interface zoom, 50..150%, Ctrl+= / Ctrl+-; starts at 70% like WebcamTuner.
   property int scalePercent: Math.max(50, Math.min(150, setting("scalePercent", 70)))
   readonly property real fit: scalePercent / 100 * Math.min(1,
     window.width > 0 ? window.width / (compactLayoutSize.width * scalePercent / 100) : 1,
-    window.height > 0 ? (window.height - titleBar.height) / (compactLayoutSize.height * scalePercent / 100) : 1)
+    !collapsed && window.height > titleBar.height ? (window.height - titleBar.height) / (compactLayoutSize.height * scalePercent / 100) : 1)
   function setScale(percent) {
     scalePercent = Math.max(50, Math.min(150, percent))
     persist({ scalePercent: scalePercent })
@@ -284,10 +304,39 @@ Item {
   }
 
   function rememberSize() {
-    if (window.width <= 0 || window.height <= 0) return
+    if (collapsed || window.width <= 0 || window.height <= collapsedHeight) return
     expandedWidth = window.width
     expandedHeight = window.height
     persist({ windowWidth: expandedWidth, windowHeight: expandedHeight })
+  }
+
+  function toggleCollapse() {
+    if (!collapsed) rememberSize()
+    else if (window.width > 0) expandedWidth = window.width
+    menuRow = null
+    collapsed = !collapsed
+  }
+
+  function fitWindow(center) {
+    if (!window.visible) return
+    const height = collapsed ? collapsedHeight : expandedHeight
+    if ((Quickshell.env("QT_QPA_PLATFORM") || "").includes("offscreen")) {
+      const nativeWindow = titleBar.Window.window
+      nativeWindow.width = expandedWidth
+      nativeWindow.height = height
+      return
+    }
+    Hyprland.dispatch('(function() local w=hl.get_window("title:^OmaXCtl$"); if not w then return hl.dsp.no_op() end; '
+      + 'local m=w.monitor; if not m then return hl.dsp.no_op() end; '
+      + 'local width,height=m.width/m.scale,m.height/m.scale; '
+      + 'if (m.transform or 0)%2==1 then width,height=height,width end; '
+      + 'local r=m.reserved or {}; width=width-(r.left or 0)-(r.right or 0); '
+      + 'height=height-(r.top or 0)-(r.bottom or 0); '
+      + 'hl.dispatch(hl.dsp.window.float({action="on",window=w})); '
+      + 'hl.dispatch(hl.dsp.window.resize({window=w,relative=false,x=math.max(1,math.min('
+      + expandedWidth + ',math.floor(width*0.92))),y=math.max(1,math.min('
+      + height + ',math.floor(height*0.92)))})); '
+      + (center ? 'return hl.dsp.window.center({window=w}) end)()' : 'return hl.dsp.no_op() end)()'))
   }
 
   function useHost(widget) {
@@ -304,7 +353,7 @@ Item {
     if (hostWidget === widget) useHost(widgetHosts[0] || null)
   }
   function openFor(widget) { useHost(widget); open() }
-  function open() { window.visible = true; refreshAccounts() }
+  function open() { collapsed = false; window.visible = true; refreshAccounts() }
   function close() { armed = false; menuRow = null; if (window.visible) rememberSize(); window.visible = false }
   function toggle() { if (root.opened) root.close(); else root.open() }
 
@@ -328,6 +377,8 @@ Item {
     function toggle(): void { root.toggle() }
     function status(): string {
       return JSON.stringify({opened: root.opened, mapped: window.backingWindowVisible,
+                             collapsed: root.collapsed, height: window.height, width: window.width, tab: root.tab,
+                             nativeIconReady: identityLoader.status === Loader.Ready,
                              accountHandle: root.account ? root.account.handle : "", rows: root.rows.length,
                              loading: root.loading, auditLaunching: root.auditLaunching,
                              auditState: root.audit ? root.audit.state : "", failed: root.failed,
@@ -597,11 +648,28 @@ Item {
     visible: false
     title: "OmaXCtl"
     implicitWidth: root.expandedWidth
-    implicitHeight: root.expandedHeight
+    implicitHeight: root.collapsed ? root.collapsedHeight : root.expandedHeight
+    minimumSize: Qt.size(0, root.collapsed ? root.collapsedHeight : 0)
+    maximumSize: Qt.size(16777215, root.collapsed ? root.collapsedHeight : 16777215)
     color: Commons.Color.popups.background
 
     onVisibleChanged: if (visible) floatWindow.restart()
     onClosed: root.close()
+
+    FileView {
+      id: titlebarIdentity
+      path: StandardPaths.writableLocation(StandardPaths.GenericCacheLocation) + "/omaxctl/titlebar/TitlebarIdentity.qml"
+      blockLoading: true
+      printErrors: false
+      watchChanges: true
+      onFileChanged: reload()
+    }
+    Loader {
+      id: identityLoader
+      source: titlebarIdentity.text() ? titlebarIdentity.path : ""
+      // Wayland recreates the surface on a close and reopen.
+      onLoaded: item.targetWindow = Qt.binding(function() { return window.visible ? titleBar.Window.window : null })
+    }
 
     Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: window.visible; onActivated: root.setScale(root.scalePercent + 10) }
     Shortcut { sequence: "Ctrl+-"; enabled: window.visible; onActivated: root.setScale(root.scalePercent - 10) }
@@ -614,55 +682,75 @@ Item {
     Timer {
       id: floatWindow
       interval: 100
-      onTriggered: {
-        if (!window.visible || (Quickshell.env("QT_QPA_PLATFORM") || "").includes("offscreen")) return
-        Hyprland.dispatch('(function() local w=hl.get_window("title:^OmaXCtl$"); if not w then return hl.dsp.no_op() end; '
-          + 'local m=w.monitor; if not m then return hl.dsp.no_op() end; '
-          + 'local width,height=m.width/m.scale,m.height/m.scale; '
-          + 'if (m.transform or 0)%2==1 then width,height=height,width end; '
-          + 'local r=m.reserved or {}; width=width-(r.left or 0)-(r.right or 0); '
-          + 'height=height-(r.top or 0)-(r.bottom or 0); '
-          + 'hl.dispatch(hl.dsp.window.float({action="on",window=w})); '
-          + 'hl.dispatch(hl.dsp.window.resize({window=w,relative=false,x=math.max(1,math.min('
-          + root.expandedWidth + ',math.floor(width*0.92))),y=math.max(1,math.min('
-          + root.expandedHeight + ',math.floor(height*0.92)))})); '
-          + 'return hl.dsp.window.center({window=w}) end)()')
-      }
+      onTriggered: root.fitWindow(true)
+    }
+    Timer {
+      id: resizeTitleBar
+      interval: 50
+      onTriggered: root.fitWindow(false)
+    }
+    Connections {
+      target: root
+      function onCollapsedChanged() { if (window.visible) resizeTitleBar.restart() }
+      function onCollapsedHeightChanged() { if (root.collapsed && window.visible) resizeTitleBar.restart() }
     }
 
     // Title bar: drag anywhere on it to move the window; × closes.
     Rectangle {
       id: titleBar
       anchors { top: parent.top; left: parent.left; right: parent.right }
-      height: Style.space(36)
+      height: Style.space(42)
       color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.06)
 
       MouseArea {
+        objectName: "windowDragHandle"
         anchors.fill: parent
         cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
         onPressed: window.startSystemMove()
+        onDoubleClicked: root.toggleCollapse()
       }
-      Label {
+      Row {
         anchors { left: parent.left; leftMargin: Style.space(12); verticalCenter: parent.verticalCenter }
-        text: "⠿  OmaXCtl"
-        font.bold: true
+        spacing: Style.space(8)
+        Label { anchors.verticalCenter: parent.verticalCenter; text: "⠿" }
+        Label {
+          objectName: "windowPluginIcon"
+          anchors.verticalCenter: parent.verticalCenter
+          text: "󰀕"
+          font.pixelSize: Style.font.icon
+        }
+        Label { anchors.verticalCenter: parent.verticalCenter; text: window.title; font.bold: true }
       }
-      PanelActionButton {
+      Row {
         anchors { right: parent.right; rightMargin: Style.space(6); verticalCenter: parent.verticalCenter }
-        iconText: "󰅖"
-        foreground: root.fg
-        tooltipText: root.t("window.close")
-        onClicked: root.close()
+        spacing: Style.space(4)
+        PanelActionButton {
+          objectName: "windowMinimizeButton"
+          iconText: root.collapsed ? "⌄" : "−"
+          foreground: root.fg
+          tooltipText: root.t(root.collapsed ? "window.expand" : "window.collapse")
+          focusable: true
+          Accessible.name: tooltipText
+          onClicked: root.toggleCollapse()
+        }
+        PanelActionButton {
+          objectName: "windowCloseButton"
+          iconText: "󰅖"
+          foreground: root.fg
+          tooltipText: root.t("window.close")
+          onClicked: root.close()
+        }
       }
     }
 
     // Content is laid out at no less than the compact size and scaled to fit.
     Item {
       id: content
+      visible: !root.collapsed
       x: Style.space(14) * root.fit
       y: titleBar.height + Style.space(14) * root.fit
       width: window.width / root.fit - Style.space(28)
-      height: (window.height - titleBar.height) / root.fit - Style.space(28)
+      height: Math.max(0, (window.height - titleBar.height) / root.fit - Style.space(28))
       transform: Scale { xScale: root.fit; yScale: root.fit }
       focus: true
       Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else root.close() }
@@ -795,10 +883,29 @@ Item {
           text: root.auditLaunching ? "" : root.message || (root.audit && root.auditWaitSeconds === 0 ? root.audit.last_error || "" : "")
         }
 
-        ButtonGroup {
-          options: [{ value: "accounts", label: root.t("tab.accounts") }, { value: "history", label: root.t("tab.history") }, { value: "about", label: root.t("tab.about") }]
-          value: root.tab
-          onChanged: function(value) { root.tab = value; if (value === "history") root.refreshHistory() }
+        Row {
+          spacing: Style.space(8)
+          NavigationTab {
+            objectName: "accountsTabButton"
+            text: root.t("tab.accounts")
+            selected: root.tab === "accounts"
+            font.family: root.fontFamily
+            onClicked: root.tab = "accounts"
+          }
+          NavigationTab {
+            objectName: "historyTabButton"
+            text: root.t("tab.history")
+            selected: root.tab === "history"
+            font.family: root.fontFamily
+            onClicked: { root.tab = "history"; root.refreshHistory() }
+          }
+          NavigationTab {
+            objectName: "aboutTabButton"
+            text: root.t("tab.about")
+            selected: root.tab === "about"
+            font.family: root.fontFamily
+            onClicked: root.tab = "about"
+          }
         }
 
         // ---- Accounts tab
@@ -959,19 +1066,28 @@ Item {
                 { key: "cols.flags", width: 90, right: false }
               ]
               Label {
+                id: heading
                 required property var modelData
+                objectName: modelData.key
                 width: Style.space(modelData.width)
                 horizontalAlignment: modelData.right ? Text.AlignRight : Text.AlignLeft
                 color: root.dim
                 font.pixelSize: Style.font.caption
                 font.bold: true
                 text: root.t(modelData.key)
+                HoverHandler { id: headingHover; enabled: heading.truncated }
+                PanelToolTip {
+                  objectName: "columnHeaderToolTip"
+                  visible: headingHover.hovered
+                  text: heading.text
+                }
               }
             }
           }
 
           ListView {
             id: list
+            objectName: "followsList"
             width: parent.width
             height: Math.max(Style.space(120), accountsTab.height - y)
             clip: true
@@ -979,19 +1095,23 @@ Item {
             boundsBehavior: Flickable.StopAtBounds
             Controls.ScrollBar.vertical: BigScrollBar {}
             delegate: Column {
+              id: follow
               required property var modelData
               required property int index
               width: list.width
               readonly property bool open: root.expandedId === modelData.id
+              readonly property string selectionReason: root.selectionReason(modelData)
 
               MouseArea {
+                id: followRow
+                objectName: "followRow"
                 width: parent.width - Style.space(14)
                 height: Style.space(22)
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onClicked: function(mouse) {
                   if (mouse.button === Qt.RightButton) root.openMenu(modelData, this, mouse.x, mouse.y)
-                  else root.expandedId = parent.open ? "" : modelData.id
+                  else root.expandedId = follow.open ? "" : modelData.id
                 }
                 Rectangle { anchors.fill: parent; color: parent.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent" }
                 Row {
@@ -1002,23 +1122,31 @@ Item {
                   Label { width: Style.space(18); text: modelData.eligible ? "●" : "○"; color: modelData.eligible ? root.accent : root.dim; font.pixelSize: Style.font.caption }
                   Label { width: Style.space(170); text: "@" + modelData.handle; font.pixelSize: Style.font.caption }
                   Label { width: Style.space(220); text: modelData.name; color: root.dim; font.pixelSize: Style.font.caption }
-                  Label { width: Style.space(80); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption
-                    text: modelData.followers === null ? "—" : Commons.I18n.formatNumber(modelData.followers) }
+                  Label { objectName: "followersCell"; width: Style.space(80); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption
+                    text: root.followersText(modelData.followers) }
                   Label { width: Style.space(90); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption; text: root.ageText(modelData.inactive_days) }
                   Label { width: Style.space(90); font.pixelSize: Style.font.caption; text: root.flags(modelData) }
                 }
+                PanelToolTip {
+                  objectName: "selectionReasonToolTip"
+                  x: Style.space(78)
+                  width: Math.min(implicitWidth, Style.space(450))
+                  visible: followRow.containsMouse && !follow.open && !root.menuRow && text.length > 0
+                  text: follow.selectionReason
+                }
               }
               Column {
-                visible: parent.open
+                visible: follow.open
                 width: parent.width
                 leftPadding: Style.space(82)
                 spacing: Style.space(4)
                 Label { width: parent.width - Style.space(26); wrapMode: Text.Wrap; font.pixelSize: Style.font.caption; color: root.dim
                   text: strings.t("row.detail").arg(root.dateText(modelData.last_activity_at)).arg(root.t("evidence." + (modelData.evidence || "unknown")))
                     .arg(root.dateText(modelData.profile_observed_at || modelData.observed_at)) }
-                Label { width: parent.width - Style.space(26); wrapMode: Text.Wrap; font.pixelSize: Style.font.caption; color: root.dim
-                  visible: modelData.reasons.length > 0
-                  text: strings.t("row.reasons").arg(root.reasonText(modelData.reasons)) }
+                Label { objectName: "selectionReasonDetail"; width: parent.width - parent.leftPadding - Style.space(26)
+                  wrapMode: Text.Wrap; elide: Text.ElideNone; font.pixelSize: Style.font.caption; color: root.dim
+                  visible: text.length > 0
+                  text: follow.selectionReason }
                 Row {
                   spacing: Style.space(8)
                   Button { bordered: true; text: root.t("row.openProfile"); onClicked: Qt.openUrlExternally("https://x.com/" + modelData.handle) }
@@ -1137,7 +1265,7 @@ Item {
                 Label { width: Style.space(18); font.pixelSize: Style.font.caption; text: modelData.selected ? "●" : "○"; color: modelData.selected ? root.accent : root.dim }
                 Label { width: Style.space(170); font.pixelSize: Style.font.caption; text: "@" + modelData.handle }
                 Label { width: Style.space(80); font.pixelSize: Style.font.caption; horizontalAlignment: Text.AlignRight
-                  text: modelData.followers === null ? "—" : Commons.I18n.formatNumber(modelData.followers) }
+                  text: root.followersText(modelData.followers) }
                 Label { width: parent.width - Style.space(310); font.pixelSize: Style.font.caption; color: root.dim
                   text: modelData.result ? root.t("result." + modelData.result) + (modelData.result_reason ? " · " + root.plain(modelData.result_reason) : "") : "" }
               }

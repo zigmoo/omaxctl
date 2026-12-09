@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/omaxctl"
+data_dir="${XDG_DATA_HOME:-$HOME/.local/share}"
+build_dir="${1:-$cache_dir/titlebar-build}"
+
+cmake -S "$root/native/titlebar" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release
+cmake --build "$build_dir"
+cmake --install "$build_dir" --prefix "$cache_dir/titlebar"
+install -Dm0644 -- "$root/assets/moo.omaxctl.svg" "$data_dir/icons/hicolor/scalable/apps/moo.omaxctl.svg"
+install -Dm0644 -- "$root/assets/moo.omaxctl.desktop" "$data_dir/applications/moo.omaxctl.desktop"

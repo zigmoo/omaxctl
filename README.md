@@ -10,6 +10,8 @@ Not to be confused with the marketplace plugin omaX (`MoizIbnYousaf/omaX`), a ke
 omarchy plugin add https://github.com/zigmoo/omaxctl.git --enable
 ```
 
+For the OmaXCtl icon in Omarchy's native title bar, run `bin/install-titlebar-icon` from the plugin directory with CMake and the matching Qt Wayland client development files installed. Run it again after a Qt update.
+
 ## Remove
 
 ```bash

@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OmaXCtl
+Exec=omarchy-shell moo.omaxctl open
+Icon=moo.omaxctl
+StartupWMClass=moo.omaxctl
+X-Omarchy-Titlebar-Icon=moo.omaxctl
+NoDisplay=true
