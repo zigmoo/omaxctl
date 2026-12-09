@@ -7,7 +7,17 @@
   "account.none": "No saved X accounts",
   "account.unknown": "Unknown X account",
   "audit.none": "No follows audit yet",
-  "audit.line": "Audit %1 · %2 of %3 listed · %4 checked",
+  "audit.progress": "Audit %1 · %2",
+  "audit.estimated": "%1 of about %2 follows read · %3",
+  "audit.read": "%1 read · %2",
+  "audit.pages": {
+    "one": "%1 page",
+    "other": "%1 pages"
+  },
+  "audit.profileProgress": "%1 of %2 profiles checked",
+  "audit.profiles": "%1 profiles checked",
+  "audit.list": "Reading the following list",
+  "audit.wait": "Waiting for X · resuming in %1 · %2",
   "audit.state.starting": "starting",
   "audit.state.running": "running",
   "audit.state.cancelling": "stopping",

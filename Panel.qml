@@ -57,6 +57,7 @@ Item {
   property string expandedId: ""
   property var run: null
   property var audit: null
+  property double auditNow: Date.now()
   property var history: []
   property var backup: null
   property bool armed: false
@@ -73,6 +74,20 @@ Item {
   readonly property bool runActive: !!run && ["starting", "running", "cancelling"].indexOf(run.state) !== -1
   readonly property bool auditActive: !!audit && ["starting", "running", "cancelling"].indexOf(audit.state) !== -1
   readonly property bool auditLaunching: actionProc.running && actionProc.actionName === "audit-run"
+  readonly property int auditRead: audit && Array.isArray(audit.api_seen) ? audit.api_seen.length : 0
+  readonly property int auditEstimate: account && account.profile_counts ? account.profile_counts.following || 0 : 0
+  readonly property bool auditRateLimited: auditActive && audit.phase === "api" && audit.rate_remaining !== null
+    && audit.rate_remaining !== undefined && audit.rate_remaining <= 2
+  readonly property int auditWaitSeconds: auditRateLimited && audit.rate_reset
+    ? Math.max(0, Math.ceil(audit.rate_reset + 5 - auditNow / 1000)) : 0
+  readonly property int auditProgressValue: audit && audit.phase === "profiles" ? audit.profiles_done || 0 : auditRead
+  readonly property int auditProgressTotal: {
+    if (auditLaunching || !audit) return 0
+    if (audit.phase === "api") return auditEstimate >= auditRead ? auditEstimate : 0
+    if (audit.phase === "profiles" && Number.isFinite(audit.profiles_remaining))
+      return auditProgressValue + Math.max(0, audit.profiles_remaining)
+    return 0
+  }
   readonly property int selectedCount: view ? view.counts.selected : 0
   readonly property var shownRows: onlySelected ? rows.filter(function(r) { return r.eligible }) : rows
 
@@ -84,6 +99,32 @@ Item {
     const handle = entry.handle ? "@" + plain(entry.handle) : ""
     const name = plain(entry.name || entry.display_name)
     return name && handle ? name + " · " + handle : name || handle || t("account.unknown")
+  }
+
+  function auditProgressText() {
+    if (auditLaunching) return t("status.auditStarting")
+    if (!audit) return t("audit.none")
+    const state = t("audit.state." + audit.state)
+    const format = Commons.I18n.formatNumber
+    if (audit.phase === "api") {
+      const pages = audit.api_pages || 0
+      const pageLabel = strings.tn("audit.pages", pages).arg(format(pages))
+      const counts = auditActive && auditProgressTotal > 0
+        ? t("audit.estimated").arg(format(auditRead)).arg(format(auditProgressTotal)).arg(pageLabel)
+        : t("audit.read").arg(format(auditRead)).arg(pageLabel)
+      if (audit.state === "running" && auditWaitSeconds > 0) {
+        const minutes = Math.floor(auditWaitSeconds / 60)
+        const seconds = String(auditWaitSeconds % 60).padStart(2, "0")
+        return t("audit.wait").arg(minutes + ":" + seconds).arg(counts)
+      }
+      return t("audit.progress").arg(state).arg(counts)
+    }
+    const details = audit.phase === "profiles"
+      ? auditProgressTotal > 0
+        ? t("audit.profileProgress").arg(format(auditProgressValue)).arg(format(auditProgressTotal))
+        : t("audit.profiles").arg(format(auditProgressValue))
+      : t("audit.list")
+    return t("audit.progress").arg(state).arg(details)
   }
 
   function persist(values) {
@@ -290,6 +331,8 @@ Item {
                              accountHandle: root.account ? root.account.handle : "", rows: root.rows.length,
                              loading: root.loading, auditLaunching: root.auditLaunching,
                              auditState: root.audit ? root.audit.state : "", failed: root.failed,
+                             auditRead: root.auditRead, auditPages: root.audit ? root.audit.api_pages || 0 : 0,
+                             auditWaitSeconds: root.auditWaitSeconds,
                              message: root.message || (root.audit ? root.audit.last_error || "" : "")})
     }
   }
@@ -370,8 +413,11 @@ Item {
           const previous = root.audit
           const latest = JSON.parse(text).audit
           if (previous && (!latest || latest.updated_at < previous.updated_at)) return
+          root.auditNow = Date.now()
           root.audit = latest
-          if (previous && latest && latest.updated_at !== previous.updated_at) root.refreshView()
+          if (previous && latest && (latest.api_pages !== previous.api_pages || latest.known_following !== previous.known_following
+              || latest.profiles_done !== previous.profiles_done || latest.state === "completed" && previous.state !== "completed"))
+            root.refreshView()
         } catch (error) {}
       }
     }
@@ -423,6 +469,12 @@ Item {
   }
 
   Timer { id: viewDebounce; interval: 350; onTriggered: root.refreshView() }
+  Timer {
+    interval: 1000
+    repeat: true
+    running: root.opened && root.auditWaitSeconds > 0
+    onTriggered: root.auditNow = Date.now()
+  }
   // Polls only while the panel is open: fast while a batch counts down,
   // slower while the audit is still filling in the list.
   Timer {
@@ -686,6 +738,7 @@ Item {
           spacing: Style.space(12)
 
           Dropdown {
+            id: accountPicker
             objectName: "xAccountPicker"
             width: Style.space(220)
             showLabel: false
@@ -696,24 +749,39 @@ Item {
             enabled: root.accounts.length > 0
             onChanged: function(value) { root.chooseAccount(value) }
           }
-          Label {
-            anchors.verticalCenter: parent.verticalCenter
-            width: parent.width - Style.space(400)
-            color: root.dim
-            font.pixelSize: Style.font.caption
-            text: root.audit
-              ? strings.t("audit.line").arg(root.t("audit.state." + root.audit.state)).arg(Commons.I18n.formatNumber(root.audit.known_following))
-                  .arg(Commons.I18n.formatNumber(root.account && root.account.profile_counts ? root.account.profile_counts.following : 0))
-                  .arg(Commons.I18n.formatNumber(root.audit.profiles_done))
-              : root.t("audit.none")
-          }
+          Item { width: Math.max(0, parent.width - accountPicker.width - auditButton.width - parent.spacing * 2); height: 1 }
           Button {
+            id: auditButton
             objectName: "startAuditButton"
             anchors.verticalCenter: parent.verticalCenter
             bordered: true
             text: root.auditLaunching ? root.t("audit.starting") : root.t(root.auditActive ? "audit.stop" : "audit.start")
             enabled: !actionProc.running && (root.auditActive || (!!root.account && !!root.scanId && !root.loading))
             onClicked: root.auditActive ? root.stopAudit() : root.startAudit()
+          }
+        }
+
+        Column {
+          width: parent.width
+          spacing: Style.space(3)
+          Label {
+            objectName: "xAuditProgressLabel"
+            width: parent.width
+            color: root.dim
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            text: root.auditProgressText()
+          }
+          Controls.ProgressBar {
+            objectName: "xAuditProgressBar"
+            width: parent.width
+            height: Style.space(8)
+            visible: root.auditActive || root.auditLaunching
+            from: 0
+            to: Math.max(1, root.auditProgressTotal)
+            value: root.auditProgressTotal > 0 ? Math.min(root.auditProgressValue, to) : 0
+            indeterminate: root.auditProgressTotal === 0 && root.auditWaitSeconds === 0
+            palette.highlight: root.accent
           }
         }
 
@@ -724,7 +792,7 @@ Item {
           color: root.failed || (root.audit && root.audit.state === "halted") ? root.accent : root.dim
           wrapMode: Text.Wrap
           maximumLineCount: 2
-          text: root.message || (root.audit ? root.audit.last_error || "" : "")
+          text: root.auditLaunching ? "" : root.message || (root.audit && root.auditWaitSeconds === 0 ? root.audit.last_error || "" : "")
         }
 
         ButtonGroup {
