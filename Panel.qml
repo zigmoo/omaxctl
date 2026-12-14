@@ -319,12 +319,15 @@ Item {
     return new Date(iso).toLocaleString(Qt.locale(Commons.I18n.formatLocale), Locale.ShortFormat)
   }
 
-  // Window sizing, following WebcamTuner: open at a remembered size, fit it to
-  // the monitor it lands on, and scale the content down rather than clip it.
+  // Window sizing & placement: remember size, screen position, and zoom scale.
   readonly property size openingSize: Qt.size(720, 640)
   readonly property size compactLayoutSize: Qt.size(860, 660)
   property int expandedWidth: setting("windowWidth", openingSize.width)
   property int expandedHeight: setting("windowHeight", openingSize.height)
+  property var savedWindowX: typeof settings.windowX === "number" && isFinite(settings.windowX) ? Math.round(settings.windowX) : null
+  property var savedWindowY: typeof settings.windowY === "number" && isFinite(settings.windowY) ? Math.round(settings.windowY) : null
+  property bool geometryHydrated: false
+  property bool restoringPlacement: false
   property bool collapsed: false
   readonly property int collapsedHeight: Math.ceil(titleBar.height)
   // Interface zoom, 50..150%, Ctrl+= / Ctrl+-; Ctrl+0 resets to default (100%).
@@ -334,6 +337,20 @@ Item {
   function setScale(percent) {
     scalePercent = Math.max(50, Math.min(150, percent))
     persist({ scalePercent: scalePercent })
+  }
+  function hydrateGeometryFromSettings() {
+    if (geometryHydrated || !settings || Object.keys(settings).length === 0) return
+    geometryHydrated = true
+    if (typeof settings.windowWidth === "number" && isFinite(settings.windowWidth) && settings.windowWidth > 0)
+      expandedWidth = Math.round(settings.windowWidth)
+    if (typeof settings.windowHeight === "number" && isFinite(settings.windowHeight) && settings.windowHeight > 0)
+      expandedHeight = Math.round(settings.windowHeight)
+    if (typeof settings.windowX === "number" && isFinite(settings.windowX))
+      savedWindowX = Math.round(settings.windowX)
+    if (typeof settings.windowY === "number" && isFinite(settings.windowY))
+      savedWindowY = Math.round(settings.windowY)
+    if (typeof settings.scalePercent === "number" && isFinite(settings.scalePercent))
+      scalePercent = Math.max(50, Math.min(150, Math.round(settings.scalePercent)))
   }
 
   // Per-account actions (expanded row & right-click menu): Open profile, Keep, Unfollow now.
@@ -420,15 +437,21 @@ Item {
     expandedHeight = window.height
     persist({ windowWidth: expandedWidth, windowHeight: expandedHeight })
   }
+  function captureGeometry() {
+    if (!window.visible || restoringPlacement || geometryProc.running) return
+    if ((Quickshell.env("QT_QPA_PLATFORM") || "").includes("offscreen")) return
+    geometryProc.command = ["hyprctl", "clients", "-j"]
+    geometryProc.running = true
+  }
 
   function toggleCollapse() {
-    if (!collapsed) rememberSize()
+    if (!collapsed) { rememberSize(); captureGeometry() }
     else if (window.width > 0) expandedWidth = window.width
     menuRow = null
     collapsed = !collapsed
   }
 
-  function fitWindow(center) {
+  function fitWindow(place) {
     if (!window.visible) return
     const height = collapsed ? collapsedHeight : expandedHeight
     if ((Quickshell.env("QT_QPA_PLATFORM") || "").includes("offscreen")) {
@@ -437,23 +460,47 @@ Item {
       nativeWindow.height = height
       return
     }
+    const hasPos = place && typeof savedWindowX === "number" && isFinite(savedWindowX)
+      && typeof savedWindowY === "number" && isFinite(savedWindowY)
+    const sx = hasPos ? Math.round(savedWindowX) : 0
+    const sy = hasPos ? Math.round(savedWindowY) : 0
     Hyprland.dispatch('(function() local w=hl.get_window("title:^OmaXCtl$"); if not w then return hl.dsp.no_op() end; '
-      + 'local m=w.monitor; if not m then return hl.dsp.no_op() end; '
-      + 'local width,height=m.width/m.scale,m.height/m.scale; '
-      + 'if (m.transform or 0)%2==1 then width,height=height,width end; '
-      + 'local r=m.reserved or {}; width=width-(r.left or 0)-(r.right or 0); '
-      + 'height=height-(r.top or 0)-(r.bottom or 0); '
+      + 'local function mon_bounds(mon) '
+      + '  local mw,mh=mon.width/mon.scale,mon.height/mon.scale; '
+      + '  if (mon.transform or 0)%2==1 then mw,mh=mh,mw end; '
+      + '  local r=mon.reserved or {}; '
+      + '  local ux=(mon.x or 0)+(r.left or 0); local uy=(mon.y or 0)+(r.top or 0); '
+      + '  local uw=mw-(r.left or 0)-(r.right or 0); local uh=mh-(r.top or 0)-(r.bottom or 0); '
+      + '  return mon.x or 0, mon.y or 0, mw, mh, ux, uy, uw, uh end; '
+      + 'local m=w.monitor; local matched=false; '
+      + (hasPos
+        ? 'for _,cand in ipairs(hl.get_monitors()) do '
+          + 'local mx,my,mw,mh=mon_bounds(cand); '
+          + 'if ' + sx + '>=mx and ' + sx + '<mx+mw and ' + sy + '>=my and ' + sy + '<my+mh then m=cand; matched=true; break end '
+          + 'end; '
+        : '')
+      + 'if not m then return hl.dsp.no_op() end; '
+      + 'local _,_,_,_,ux,uy,uw,uh=mon_bounds(m); '
+      + 'local tw=math.max(1,math.min(' + expandedWidth + ',math.floor(uw*0.92))); '
+      + 'local th=math.max(1,math.min(' + height + ',math.floor(uh*0.92))); '
       + 'hl.dispatch(hl.dsp.window.float({action="on",window=w})); '
-      + 'hl.dispatch(hl.dsp.window.resize({window=w,relative=false,x=math.max(1,math.min('
-      + expandedWidth + ',math.floor(width*0.92))),y=math.max(1,math.min('
-      + height + ',math.floor(height*0.92)))})); '
-      + (center ? 'return hl.dsp.window.center({window=w}) end)()' : 'return hl.dsp.no_op() end)()'))
+      + 'hl.dispatch(hl.dsp.window.resize({window=w,relative=false,x=tw,y=th})); '
+      + (hasPos
+        ? 'if matched then '
+          + 'local tx=math.max(ux,math.min(' + sx + ',math.max(ux,ux+uw-tw))); '
+          + 'local ty=math.max(uy,math.min(' + sy + ',math.max(uy,uy+uh-th))); '
+          + 'return hl.dsp.window.move({window=w,relative=false,x=tx,y=ty}) '
+          + 'else return hl.dsp.window.center({window=w}) end end)()'
+        : (place ? 'return hl.dsp.window.center({window=w}) end)()' : 'return hl.dsp.no_op() end)()')))
   }
 
   function useHost(widget) {
     hostWidget = widget
     bar = widget ? widget.bar : null
-    if (widget) settings = widget.settings || ({})
+    if (widget) {
+      settings = widget.settings || ({})
+      hydrateGeometryFromSettings()
+    }
   }
   function attach(widget) {
     if (widgetHosts.indexOf(widget) === -1) widgetHosts = widgetHosts.concat([widget])
@@ -642,6 +689,45 @@ Item {
     }
   }
 
+  Process {
+    id: geometryProc
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        try {
+          var clients = JSON.parse(text)
+          if (!Array.isArray(clients)) return
+          var win = clients.find(function(c) { return c && c.title === "OmaXCtl" })
+          if (!win || !Array.isArray(win.at) || !Array.isArray(win.size)) return
+          var gx = Math.round(Number(win.at[0]))
+          var gy = Math.round(Number(win.at[1]))
+          var gw = Math.round(Number(win.size[0]))
+          var gh = Math.round(Number(win.size[1]))
+          if (!isFinite(gx) || !isFinite(gy) || gw <= 0 || gh <= 0) return
+          var updates = {}
+          var dirty = false
+          if (root.savedWindowX !== gx) { root.savedWindowX = gx; updates.windowX = gx; dirty = true }
+          if (root.savedWindowY !== gy) { root.savedWindowY = gy; updates.windowY = gy; dirty = true }
+          if (!root.collapsed && gh > root.collapsedHeight) {
+            if (root.expandedWidth !== gw) { root.expandedWidth = gw; updates.windowWidth = gw; dirty = true }
+            if (root.expandedHeight !== gh) { root.expandedHeight = gh; updates.windowHeight = gh; dirty = true }
+          }
+          if (dirty) root.persist(updates)
+        } catch (e) {}
+      }
+    }
+  }
+  Timer {
+    interval: 1000
+    repeat: true
+    running: window.visible && !root.restoringPlacement
+    onTriggered: root.captureGeometry()
+  }
+  Timer {
+    id: placementSettle
+    interval: 350
+    onTriggered: root.restoringPlacement = false
+  }
   Timer { id: viewDebounce; interval: 350; onTriggered: root.refreshView() }
   Timer {
     interval: 1000
@@ -776,7 +862,13 @@ Item {
     maximumSize: Qt.size(16777215, root.collapsed ? root.collapsedHeight : 16777215)
     color: Commons.Color.popups.background
 
-    onVisibleChanged: if (visible) floatWindow.restart()
+    onVisibleChanged: {
+      if (visible) {
+        root.restoringPlacement = true
+        floatWindow.restart()
+        placementSettle.restart()
+      }
+    }
     onClosed: root.close()
 
     FileView {
