@@ -277,18 +277,25 @@ Item {
   readonly property int collapsedHeight: Math.ceil(titleBar.height)
   // Interface zoom, 50..150%, Ctrl+= / Ctrl+-; starts at 70% like WebcamTuner.
   property int scalePercent: Math.max(50, Math.min(150, setting("scalePercent", 70)))
-  readonly property real fit: scalePercent / 100 * Math.min(1,
-    window.width > 0 ? window.width / (compactLayoutSize.width * scalePercent / 100) : 1,
-    !collapsed && window.height > titleBar.height ? (window.height - titleBar.height) / (compactLayoutSize.height * scalePercent / 100) : 1)
+  readonly property real fit: scalePercent / 100
   function setScale(percent) {
     scalePercent = Math.max(50, Math.min(150, percent))
     persist({ scalePercent: scalePercent })
   }
 
-  // Per-account context menu (right click): Open profile, Keep, Unfollow now.
+  // Per-account actions (expanded row & right-click menu): Open profile, Keep, Unfollow now.
   property var menuRow: null
   property point menuAt: Qt.point(0, 0)
   property bool menuConfirm: false
+  property string rowConfirmId: ""
+  function unfollowBlockReason(row) {
+    if (!row) return ""
+    if (row.kept) return t("menu.blockKept")
+    if (row.follows_you) return t("menu.blockMutual")
+    if (row.protected) return t("menu.blockProtected")
+    if (row.unfollowed_at) return t("menu.blockDone")
+    return ""
+  }
   function openMenu(row, item, x, y) {
     menuRow = row
     menuConfirm = false
@@ -296,6 +303,7 @@ Item {
   }
   function unfollowNow(row) {
     menuRow = null
+    rowConfirmId = ""
     if (actionProc.running || !evidenceEnabled) return
     if (runActive) { failed = true; message = t("menu.busy"); return }
     message = strings.t("status.unfollowOne").arg(row.handle); failed = false
@@ -671,9 +679,9 @@ Item {
       onLoaded: item.targetWindow = Qt.binding(function() { return window.visible ? titleBar.Window.window : null })
     }
 
-    Shortcut { sequences: ["Ctrl++", "Ctrl+="]; enabled: window.visible; onActivated: root.setScale(root.scalePercent + 10) }
-    Shortcut { sequence: "Ctrl+-"; enabled: window.visible; onActivated: root.setScale(root.scalePercent - 10) }
-    Shortcut { sequence: "Ctrl+0"; enabled: window.visible; onActivated: root.setScale(70) }
+    Shortcut { sequences: ["Ctrl++", "Ctrl+=", "Ctrl+Shift+="]; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(root.scalePercent + 10) }
+    Shortcut { sequences: ["Ctrl+-", "Ctrl+_"]; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(root.scalePercent - 10) }
+    Shortcut { sequence: "Ctrl+0"; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(70) }
 
     // A FloatingWindow's size preference does not resize an existing native
     // window, so once Hyprland has placed it: float it, cap it at 92% of the
@@ -712,7 +720,24 @@ Item {
       Row {
         anchors { left: parent.left; leftMargin: Style.space(12); verticalCenter: parent.verticalCenter }
         spacing: Style.space(8)
-        Label { anchors.verticalCenter: parent.verticalCenter; text: "⠿" }
+        Item {
+          objectName: "toolbarGrip"
+          width: 9
+          height: 15
+          anchors.verticalCenter: parent.verticalCenter
+          Repeater {
+            model: 6
+            Rectangle {
+              required property int index
+              x: (index % 2) * 6
+              y: Math.floor(index / 2) * 6
+              width: 3
+              height: 3
+              radius: 1.5
+              color: root.dim
+            }
+          }
+        }
         OmaXCtlIcon {
           objectName: "windowPluginIcon"
           anchors.verticalCenter: parent.verticalCenter
@@ -754,8 +779,25 @@ Item {
       height: Math.max(0, (window.height - titleBar.height) / root.fit - Style.space(28))
       transform: Scale { xScale: root.fit; yScale: root.fit }
       focus: true
-      Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else root.close() }
+      Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else if (root.rowConfirmId) root.rowConfirmId = ""; else root.close() }
       Keys.onPressed: function(event) {
+        if ((event.modifiers & Qt.ControlModifier) !== 0) {
+          if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
+            root.setScale(root.scalePercent + 10)
+            event.accepted = true
+            return
+          }
+          if (event.key === Qt.Key_Minus || event.key === Qt.Key_Underscore) {
+            root.setScale(root.scalePercent - 10)
+            event.accepted = true
+            return
+          }
+          if (event.key === Qt.Key_0) {
+            root.setScale(70)
+            event.accepted = true
+            return
+          }
+        }
         var target = root.tab === "history" ? backupRows : list
         if (event.key === Qt.Key_Home) target.positionViewAtBeginning()
         else if (event.key === Qt.Key_End) target.positionViewAtEnd()
@@ -804,9 +846,7 @@ Item {
             onActivated: { var row = root.menuRow; root.menuRow = null; root.setKeep(row, !row.kept) }
           }
           MenuItem {
-            readonly property string block: !root.menuRow ? "" : root.menuRow.kept ? root.t("menu.blockKept")
-              : root.menuRow.follows_you ? root.t("menu.blockMutual") : root.menuRow.protected ? root.t("menu.blockProtected")
-              : root.menuRow.unfollowed_at ? root.t("menu.blockDone") : ""
+            readonly property string block: root.unfollowBlockReason(root.menuRow)
             enabled: block === "" && !root.runActive
             text: block !== "" ? strings.t("menu.unfollowBlocked").arg(block)
               : root.menuConfirm ? strings.t("menu.unfollowConfirm").arg(root.menuRow ? root.menuRow.handle : "") : root.t("menu.unfollowNow")
@@ -1112,7 +1152,10 @@ Item {
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onClicked: function(mouse) {
                   if (mouse.button === Qt.RightButton) root.openMenu(modelData, this, mouse.x, mouse.y)
-                  else root.expandedId = follow.open ? "" : modelData.id
+                  else {
+                    root.rowConfirmId = ""
+                    root.expandedId = follow.open ? "" : modelData.id
+                  }
                 }
                 Rectangle { anchors.fill: parent; color: parent.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent" }
                 Row {
@@ -1152,6 +1195,27 @@ Item {
                   spacing: Style.space(8)
                   Button { bordered: true; text: root.t("row.openProfile"); onClicked: Qt.openUrlExternally("https://x.com/" + modelData.handle) }
                   Button { bordered: true; text: modelData.kept ? root.t("row.unkeep") : root.t("row.keep"); onClicked: root.setKeep(modelData, !modelData.kept) }
+                  Button {
+                    objectName: "rowUnfollowNowButton"
+                    readonly property string block: root.unfollowBlockReason(modelData)
+                    readonly property bool confirming: root.rowConfirmId === modelData.id
+                    bordered: true
+                    active: confirming
+                    enabled: block === "" && !root.runActive
+                    text: block !== "" ? strings.t("menu.unfollowBlocked").arg(block)
+                      : confirming ? strings.t("menu.unfollowConfirm").arg(modelData.handle) : root.t("menu.unfollowNow")
+                    tooltipText: root.t("run.backupNote")
+                    onClicked: {
+                      if (!confirming) root.rowConfirmId = modelData.id
+                      else root.unfollowNow(modelData)
+                    }
+                  }
+                  Button {
+                    bordered: true
+                    visible: root.rowConfirmId === modelData.id
+                    text: root.t("run.cancel")
+                    onClicked: root.rowConfirmId = ""
+                  }
                 }
               }
             }
