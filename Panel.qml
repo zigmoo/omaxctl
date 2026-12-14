@@ -90,7 +90,49 @@ Item {
     return 0
   }
   readonly property int selectedCount: view ? view.counts.selected : 0
-  readonly property var shownRows: onlySelected ? rows.filter(function(r) { return r.eligible }) : rows
+  property string sortKey: ""
+  property bool sortDesc: false
+  function toggleSort(key, defaultDesc) {
+    if (sortKey === key) sortDesc = !sortDesc
+    else { sortKey = key; sortDesc = !!defaultDesc }
+  }
+  function sortRows(listIn, key, desc) {
+    if (!key || listIn.length <= 1) return listIn
+    if (key === "index") return desc ? listIn.slice().reverse() : listIn
+    const dir = desc ? -1 : 1
+    return listIn.slice().sort(function(a, b) {
+      let cmp = 0
+      if (key === "selected") {
+        cmp = (a.eligible ? 1 : 0) - (b.eligible ? 1 : 0)
+      } else if (key === "followers" || key === "inactive") {
+        const field = key === "followers" ? "followers" : "inactive_days"
+        const av = a[field], bv = b[field]
+        const aMissing = av === null || av === undefined || av === ""
+        const bMissing = bv === null || bv === undefined || bv === ""
+        if (aMissing && bMissing) cmp = 0
+        else if (aMissing) return 1
+        else if (bMissing) return -1
+        else cmp = Number(av) - Number(bv)
+      } else if (key === "flags") {
+        const av = flags(a), bv = flags(b)
+        if (!av && !bv) cmp = 0
+        else if (!av) return 1
+        else if (!bv) return -1
+        else cmp = av.localeCompare(bv)
+      } else {
+        const field = key === "account" ? "handle" : "name"
+        const av = String(a[field] || "").toLowerCase()
+        const bv = String(b[field] || "").toLowerCase()
+        if (!av && !bv) cmp = 0
+        else if (!av) return 1
+        else if (!bv) return -1
+        else cmp = av.localeCompare(bv)
+      }
+      if (cmp !== 0) return cmp * dir
+      return String(a.handle || "").toLowerCase().localeCompare(String(b.handle || "").toLowerCase())
+    })
+  }
+  readonly property var shownRows: sortRows(onlySelected ? rows.filter(function(r) { return r.eligible }) : rows, sortKey, sortDesc)
 
   // Handles and names come from X. Strip markup before they reach any
   // Omarchy-owned component whose text format this plugin cannot set.
@@ -1099,29 +1141,42 @@ Item {
             spacing: Style.space(8)
             Repeater {
               model: [
-                { key: "cols.index", width: 48, right: true },
-                { key: "cols.selected", width: 18, right: false },
-                { key: "cols.account", width: 170, right: false },
-                { key: "cols.name", width: 220, right: false },
-                { key: "cols.followers", width: 80, right: true },
-                { key: "cols.inactive", width: 90, right: true },
-                { key: "cols.flags", width: 90, right: false }
+                { key: "cols.index", sort: "index", defaultDesc: true, width: 48, right: true },
+                { key: "cols.selected", sort: "selected", defaultDesc: true, width: 18, right: false },
+                { key: "cols.account", sort: "account", defaultDesc: false, width: 170, right: false },
+                { key: "cols.name", sort: "name", defaultDesc: false, width: 220, right: false },
+                { key: "cols.followers", sort: "followers", defaultDesc: true, width: 80, right: true },
+                { key: "cols.inactive", sort: "inactive", defaultDesc: true, width: 90, right: true },
+                { key: "cols.flags", sort: "flags", defaultDesc: false, width: 90, right: false }
               ]
               Label {
                 id: heading
                 required property var modelData
                 objectName: modelData.key
+                readonly property bool activeSort: root.sortKey === modelData.sort
+                readonly property string arrow: activeSort ? (root.sortDesc ? "▼" : "▲") : ""
                 width: Style.space(modelData.width)
                 horizontalAlignment: modelData.right ? Text.AlignRight : Text.AlignLeft
-                color: root.dim
+                color: activeSort ? root.accent : (headingMouse.containsMouse ? root.fg : root.dim)
                 font.pixelSize: Style.font.caption
                 font.bold: true
-                text: root.t(modelData.key)
-                HoverHandler { id: headingHover; enabled: heading.truncated }
+                text: modelData.sort === "selected" && activeSort
+                  ? arrow
+                  : (activeSort ? root.t(modelData.key) + " " + arrow : root.t(modelData.key))
+                MouseArea {
+                  id: headingMouse
+                  anchors.fill: parent
+                  hoverEnabled: true
+                  cursorShape: Qt.PointingHandCursor
+                  onClicked: {
+                    root.toggleSort(modelData.sort, modelData.defaultDesc)
+                    list.positionViewAtBeginning()
+                  }
+                }
                 PanelToolTip {
                   objectName: "columnHeaderToolTip"
-                  visible: headingHover.hovered
-                  text: heading.text
+                  visible: headingMouse.containsMouse && (heading.truncated || modelData.sort === "selected")
+                  text: root.t(modelData.key) + (heading.arrow ? " " + heading.arrow : "")
                 }
               }
             }
