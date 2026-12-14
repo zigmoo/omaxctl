@@ -157,5 +157,14 @@
   "cols.name": "Name",
   "cols.followers": "Followers",
   "cols.inactive": "Inactive",
-  "cols.flags": "Flags"
+  "cols.flags": "Flags",
+  "preview.followsYou": "Follows you",
+  "preview.joined": "Joined %1",
+  "preview.followers": "%1 followers",
+  "preview.following": "%1 following",
+  "preview.posts": "%1 posts",
+  "preview.inactive": "Inactive %1",
+  "preview.loading": "Loading live profile…",
+  "preview.live": "Live from X",
+  "preview.cached": "Cached scan data"
 }

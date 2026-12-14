@@ -360,6 +360,67 @@ Item {
   property string rowConfirmId: ""
   property string pendingUnfollowId: ""
   property bool oneOffUnfollow: false
+  // Realtime hover profile preview card.
+  property var previewPendingRow: null
+  property point previewPendingAt: Qt.point(0, 0)
+  property var previewRow: null
+  property point previewAt: Qt.point(0, 0)
+  property var previewCache: ({})
+  property var previewData: null
+  property bool previewLoading: false
+  property bool previewCardHovered: false
+  function schedulePreview(row, item, yOffset) {
+    if (!row || root.menuRow) return
+    previewHideTimer.stop()
+    const pt = item.mapToItem(content, 0, yOffset)
+    if (previewRow && previewRow.id === row.id) {
+      previewAt = pt
+      return
+    }
+    previewPendingRow = row
+    previewPendingAt = pt
+    previewHoverTimer.restart()
+  }
+  function cancelPendingPreview(row) {
+    if (previewPendingRow && (!row || previewPendingRow.id === row.id)) {
+      previewHoverTimer.stop()
+      previewPendingRow = null
+    }
+    if (previewRow && (!row || previewRow.id === row.id)) previewHideTimer.restart()
+  }
+  function hidePreview() {
+    previewHoverTimer.stop()
+    previewHideTimer.stop()
+    previewPendingRow = null
+    previewRow = null
+    previewData = null
+    previewLoading = false
+  }
+  function showPreviewNow(row, pt) {
+    if (!row || root.menuRow) return
+    previewRow = row
+    previewAt = pt
+    const key = String(row.handle || "").toLowerCase()
+    const cached = previewCache[key]
+    if (cached) {
+      previewData = cached
+      previewLoading = false
+      return
+    }
+    previewData = null
+    previewLoading = true
+    if (previewProc.running) previewProc.running = false
+    previewProc.requestHandle = key
+    previewProc.environment = { PATH: root.toolboxBin + ":" + Quickshell.env("PATH") }
+    previewProc.command = ["env", root.xTool, "following", "profile-preview", "--handle", row.handle]
+    previewProc.running = true
+  }
+  function joinedText(raw) {
+    if (!raw) return ""
+    const d = new Date(raw)
+    if (isNaN(d.getTime())) return ""
+    return Qt.formatDate(d, "MMM yyyy")
+  }
   function unfollowBlockReason(row) {
     if (!row) return ""
     if (row.kept) return t("menu.blockKept")
@@ -372,6 +433,7 @@ Item {
     return strings.t(row.follows_you ? "menu.unfollowConfirmMutual" : "menu.unfollowConfirm").arg(row.handle)
   }
   function openMenu(row, item, x, y) {
+    hidePreview()
     menuRow = row
     menuConfirm = false
     menuAt = item.mapToItem(content, x, y)
@@ -517,7 +579,7 @@ Item {
   }
   function openFor(widget) { useHost(widget); open() }
   function open() { collapsed = false; window.visible = true; refreshAccounts() }
-  function close() { armed = false; menuRow = null; if (window.visible) rememberSize(); window.visible = false }
+  function close() { armed = false; menuRow = null; hidePreview(); if (window.visible) rememberSize(); window.visible = false }
   function toggle() { if (root.opened) root.close(); else root.open() }
 
   Component.onCompleted: bridgePublication = BarServiceBridge.publish(widgetControls)
@@ -694,6 +756,40 @@ Item {
     }
   }
 
+  Process {
+    id: previewProc
+    property string requestHandle: ""
+    stdout: StdioCollector { id: previewOut; waitForEnd: true }
+    onExited: function(code) {
+      const handleKey = requestHandle
+      if (!root.previewRow || String(root.previewRow.handle || "").toLowerCase() !== handleKey) return
+      root.previewLoading = false
+      if (code !== 0) return
+      try {
+        const parsed = JSON.parse(previewOut.text)
+        if (parsed && parsed.ok) {
+          var nextCache = Object.assign({}, root.previewCache)
+          nextCache[handleKey] = parsed
+          root.previewCache = nextCache
+          root.previewData = parsed
+        }
+      } catch (e) {}
+    }
+  }
+  Timer {
+    id: previewHoverTimer
+    interval: 350
+    onTriggered: {
+      if (root.previewPendingRow) root.showPreviewNow(root.previewPendingRow, root.previewPendingAt)
+    }
+  }
+  Timer {
+    id: previewHideTimer
+    interval: 220
+    onTriggered: {
+      if (!root.previewCardHovered) root.hidePreview()
+    }
+  }
   Process {
     id: geometryProc
     stdout: StdioCollector {
@@ -991,7 +1087,7 @@ Item {
       height: Math.max(0, (window.height - titleBar.height) / root.fit - Style.space(28))
       transform: Scale { xScale: root.fit; yScale: root.fit }
       focus: true
-      Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else if (root.rowConfirmId) root.rowConfirmId = ""; else root.close() }
+      Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else if (root.previewRow) root.hidePreview(); else if (root.rowConfirmId) root.rowConfirmId = ""; else root.close() }
       Keys.onPressed: function(event) {
         if ((event.modifiers & Qt.ControlModifier) !== 0) {
           if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
@@ -1017,6 +1113,187 @@ Item {
         else if (event.key === Qt.Key_PageUp) target.contentY = Math.max(0, target.contentY - target.height * 0.9)
         else return
         event.accepted = true
+      }
+
+      // Realtime hover profile preview card.
+      Rectangle {
+        id: profilePreviewCard
+        objectName: "profilePreviewCard"
+        z: 48
+        visible: !!root.previewRow && !root.menuRow && root.tab === "accounts"
+        width: Style.space(340)
+        height: previewColumn.implicitHeight + Style.space(20)
+        x: Math.max(Style.space(8), Math.min(Style.space(260), content.width - width - Style.space(8)))
+        y: Math.max(Style.space(8), Math.min(root.previewAt.y + Style.space(24), content.height - height - Style.space(8)))
+        color: Commons.Color.popups.background
+        border.color: Commons.Color.popups.border
+        border.width: 1
+        radius: Style.cornerRadius
+
+        HoverHandler {
+          onHoveredChanged: {
+            root.previewCardHovered = hovered
+            if (hovered) previewHideTimer.stop()
+            else previewHideTimer.restart()
+          }
+        }
+
+        Column {
+          id: previewColumn
+          anchors { left: parent.left; right: parent.right; top: parent.top; margins: Style.space(10) }
+          spacing: Style.space(8)
+
+          Row {
+            width: parent.width
+            spacing: Style.space(10)
+
+            Rectangle {
+              width: Style.space(44)
+              height: Style.space(44)
+              radius: width / 2
+              color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.2)
+              border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.18)
+              border.width: 1
+              clip: true
+              Label {
+                anchors.centerIn: parent
+                font.bold: true
+                color: root.accent
+                text: root.previewRow ? String(root.previewRow.name || root.previewRow.handle || "?").slice(0, 1).toUpperCase() : ""
+              }
+              Image {
+                anchors.fill: parent
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
+                sourceSize.width: 88
+                sourceSize.height: 88
+                source: root.previewData && root.previewData.avatar ? root.previewData.avatar : ""
+                visible: status === Image.Ready
+              }
+            }
+
+            Column {
+              width: parent.width - Style.space(54)
+              anchors.verticalCenter: parent.verticalCenter
+              spacing: Style.space(2)
+              Label {
+                width: parent.width
+                font.bold: true
+                text: (root.previewData && root.previewData.name) || (root.previewRow ? root.previewRow.name || "@" + root.previewRow.handle : "")
+              }
+              Label {
+                width: parent.width
+                color: root.dim
+                font.pixelSize: Style.font.caption
+                text: root.previewRow ? "@" + ((root.previewData && root.previewData.handle) || root.previewRow.handle) : ""
+              }
+              Flow {
+                width: parent.width
+                spacing: Style.space(6)
+                visible: !!root.previewRow
+                Label {
+                  visible: (root.previewData ? root.previewData.follows_you : (root.previewRow && root.previewRow.follows_you)) === true
+                  color: root.accent
+                  font.pixelSize: Style.font.caption
+                  text: "󰁔 " + root.t("preview.followsYou")
+                }
+                Label {
+                  visible: !!(root.previewRow && root.previewRow.kept)
+                  color: root.dim
+                  font.pixelSize: Style.font.caption
+                  text: "󰌾 " + root.t("row.keep")
+                }
+                Label {
+                  visible: (root.previewData ? root.previewData.protected : (root.previewRow && root.previewRow.protected)) === true
+                  color: root.dim
+                  font.pixelSize: Style.font.caption
+                  text: "󰍁 " + root.t("menu.blockProtected")
+                }
+                Label {
+                  visible: !!(root.previewRow && root.previewRow.unfollowed_at)
+                  color: root.dim
+                  font.pixelSize: Style.font.caption
+                  text: "✕ " + root.t("result.confirmed")
+                }
+              }
+            }
+          }
+
+          Label {
+            width: parent.width
+            visible: !!(root.previewData && root.previewData.bio)
+            wrapMode: Text.Wrap
+            maximumLineCount: 4
+            font.pixelSize: Style.font.caption
+            text: root.previewData && root.previewData.bio ? root.previewData.bio : ""
+          }
+
+          Label {
+            width: parent.width
+            visible: text.length > 0
+            color: root.dim
+            font.pixelSize: Style.font.caption
+            text: {
+              var parts = []
+              if (root.previewData && root.previewData.location) parts.push(root.previewData.location)
+              var joined = root.previewData ? root.joinedText(root.previewData.created_at) : ""
+              if (joined) parts.push(strings.t("preview.joined").arg(joined))
+              return parts.join(" · ")
+            }
+          }
+
+          Label {
+            width: parent.width
+            color: root.dim
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            text: {
+              if (!root.previewRow) return ""
+              var parts = []
+              var followers = root.previewData && Number.isFinite(root.previewData.followers) ? root.previewData.followers : root.previewRow.followers
+              parts.push(strings.t("preview.followers").arg(root.followersText(followers)))
+              if (root.previewData && Number.isFinite(root.previewData.following_count))
+                parts.push(strings.t("preview.following").arg(root.followersText(root.previewData.following_count)))
+              if (root.previewData && Number.isFinite(root.previewData.posts))
+                parts.push(strings.t("preview.posts").arg(root.followersText(root.previewData.posts)))
+              parts.push(strings.t("preview.inactive").arg(root.ageText(root.previewRow.inactive_days)))
+              return parts.join(" · ")
+            }
+          }
+
+          Label {
+            width: parent.width
+            visible: text.length > 0
+            color: root.dim
+            font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
+            text: root.previewRow ? root.selectionReason(root.previewRow) : ""
+          }
+
+          Row {
+            width: parent.width
+            spacing: Style.space(8)
+            Label {
+              anchors.verticalCenter: parent.verticalCenter
+              width: parent.width - previewOpenBtn.width - Style.space(8)
+              color: root.dim
+              font.pixelSize: Style.font.caption
+              text: root.previewLoading ? root.t("preview.loading")
+                : (root.previewData ? root.t("preview.live") : root.t("preview.cached"))
+            }
+            Button {
+              id: previewOpenBtn
+              bordered: true
+              text: root.t("row.openProfile")
+              onClicked: {
+                if (!root.previewRow) return
+                var handle = root.previewRow.handle
+                root.hidePreview()
+                Qt.openUrlExternally("https://x.com/" + handle)
+              }
+            }
+          }
+        }
       }
 
       // Click outside the context menu closes it.
@@ -1414,6 +1691,7 @@ Item {
                 hoverEnabled: true
                 acceptedButtons: Qt.LeftButton | Qt.RightButton
                 onClicked: function(mouse) {
+                  root.hidePreview()
                   if (mouse.button === Qt.RightButton) root.openMenu(modelData, this, mouse.x, mouse.y)
                   else {
                     root.rowConfirmId = ""
@@ -1431,8 +1709,24 @@ Item {
                     text: follow.isUnfollowed ? "✕" : (follow.isUnfollowing ? "…" : (modelData.eligible ? "●" : "○"))
                     color: follow.isUnfollowed ? root.dim : ((follow.isUnfollowing || modelData.eligible) ? root.accent : root.dim)
                     font.pixelSize: Style.font.caption }
-                  Label { width: Style.space(170); text: "@" + modelData.handle; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed }
-                  Label { width: Style.space(220); text: modelData.name; color: root.dim; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed }
+                  Label {
+                    width: Style.space(170); text: "@" + modelData.handle; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed
+                    HoverHandler {
+                      onHoveredChanged: {
+                        if (hovered) root.schedulePreview(modelData, followRow, 0)
+                        else root.cancelPendingPreview(modelData)
+                      }
+                    }
+                  }
+                  Label {
+                    width: Style.space(220); text: modelData.name; color: root.dim; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed
+                    HoverHandler {
+                      onHoveredChanged: {
+                        if (hovered) root.schedulePreview(modelData, followRow, 0)
+                        else root.cancelPendingPreview(modelData)
+                      }
+                    }
+                  }
                   Label { objectName: "followersCell"; width: Style.space(80); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed
                     text: root.followersText(modelData.followers) }
                   Label { width: Style.space(90); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed; text: root.ageText(modelData.inactive_days) }
@@ -1450,7 +1744,7 @@ Item {
                   objectName: "selectionReasonToolTip"
                   x: Style.space(78)
                   width: Math.min(implicitWidth, Style.space(450))
-                  visible: followRow.containsMouse && !follow.open && !root.menuRow && text.length > 0
+                  visible: followRow.containsMouse && !follow.open && !root.menuRow && !root.previewRow && text.length > 0
                   text: follow.selectionReason
                 }
               }
