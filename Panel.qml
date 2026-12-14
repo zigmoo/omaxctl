@@ -275,8 +275,9 @@ Item {
   property int expandedHeight: setting("windowHeight", openingSize.height)
   property bool collapsed: false
   readonly property int collapsedHeight: Math.ceil(titleBar.height)
-  // Interface zoom, 50..150%, Ctrl+= / Ctrl+-; starts at 70% like WebcamTuner.
-  property int scalePercent: Math.max(50, Math.min(150, setting("scalePercent", 70)))
+  // Interface zoom, 50..150%, Ctrl+= / Ctrl+-; Ctrl+0 resets to default (100%).
+  readonly property int defaultScalePercent: 100
+  property int scalePercent: Math.max(50, Math.min(150, setting("scalePercent", defaultScalePercent)))
   readonly property real fit: scalePercent / 100
   function setScale(percent) {
     scalePercent = Math.max(50, Math.min(150, percent))
@@ -681,7 +682,7 @@ Item {
 
     Shortcut { sequences: ["Ctrl++", "Ctrl+=", "Ctrl+Shift+="]; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(root.scalePercent + 10) }
     Shortcut { sequences: ["Ctrl+-", "Ctrl+_"]; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(root.scalePercent - 10) }
-    Shortcut { sequence: "Ctrl+0"; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(70) }
+    Shortcut { sequences: ["Ctrl+0", "Ctrl+)"]; context: Qt.WindowShortcut; enabled: window.visible; onActivated: root.setScale(root.defaultScalePercent) }
 
     // A FloatingWindow's size preference does not resize an existing native
     // window, so once Hyprland has placed it: float it, cap it at 92% of the
@@ -792,8 +793,8 @@ Item {
             event.accepted = true
             return
           }
-          if (event.key === Qt.Key_0) {
-            root.setScale(70)
+          if (event.key === Qt.Key_0 || event.key === Qt.Key_ParenRight) {
+            root.setScale(root.defaultScalePercent)
             event.accepted = true
             return
           }
