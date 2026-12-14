@@ -1,5 +1,7 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
+  <!-- Copyright 2026 Jason Benjamin Ziegler Sr. Apache-2.0. Original OmaXCtl geometry. -->
   <title>OmaXCtl</title>
-  <!-- Material Design Icons by Pictogrammers, Apache-2.0. Same mark as the OmaXCtl bar widget. -->
-  <path fill="#93c5aa" d="M14.561 13.871Q15.942 13.871 17.612 14.272Q19.483 14.739 20.597 15.519Q21.978 16.432 22 17.568V19.439H7.122V17.568Q7.122 16.432 8.526 15.519Q9.661 14.739 11.51 14.272Q13.18 13.871 14.561 13.871ZM14.561 12Q13.047 12 11.955 10.909Q10.864 9.817 10.864 8.281Q10.864 6.744 11.955 5.653Q13.047 4.561 14.561 4.561Q16.076 4.561 17.167 5.653Q18.258 6.744 18.258 8.281Q18.258 9.817 17.167 10.909Q16.076 12 14.561 12ZM5.296 9.773 7.256 7.791 8.548 9.082 6.61 11.087 8.548 13.047 7.256 14.339 5.296 12.401 3.292 14.339 2 13.047 3.982 11.087 2 9.082 3.292 7.791Z"/>
+  <path d="M7.5 3H3v4.5M16.5 3H21v4.5M21 16.5V21h-4.5M7.5 21H3v-4.5" stroke="#93c5aa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M7.8 7.5h2.5l5.9 9h-2.5z" stroke="#93c5aa" stroke-width="1.7" stroke-linejoin="round"/>
+  <path d="M16.2 7.5 7.8 16.5" stroke="#93c5aa" stroke-width="1.8" stroke-linecap="round"/>
 </svg>

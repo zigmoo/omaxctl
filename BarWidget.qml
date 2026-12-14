@@ -46,7 +46,7 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰀕"
+    text: "󰰰"
     active: root.opened || root.running
     tooltipText: root.running ? strings.t("tooltip.running") : strings.t("tooltip")
     onPressed: function(mouseButton) { if (mouseButton === Qt.LeftButton) root.toggle() }
