@@ -331,6 +331,8 @@ Item {
   property point menuAt: Qt.point(0, 0)
   property bool menuConfirm: false
   property string rowConfirmId: ""
+  property string pendingUnfollowId: ""
+  property bool oneOffUnfollow: false
   function unfollowBlockReason(row) {
     if (!row) return ""
     if (row.kept) return t("menu.blockKept")
@@ -349,9 +351,57 @@ Item {
     rowConfirmId = ""
     if (actionProc.running || !evidenceEnabled) return
     if (runActive) { failed = true; message = t("menu.busy"); return }
+    pendingUnfollowId = row.id
+    oneOffUnfollow = true
+    actionProc.isOneOff = true
     message = strings.t("status.unfollowOne").arg(row.handle); failed = false
-    runAction(["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
-      "--max-actions", "1", "--target-id", "new", "--reviewer", reviewer].concat(filterArgs()))
+    if (!runAction(["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
+      "--max-actions", "1", "--target-id", "new", "--reviewer", reviewer].concat(filterArgs()))) {
+      pendingUnfollowId = ""
+      oneOffUnfollow = false
+      actionProc.isOneOff = false
+    }
+  }
+  function applyPruneResults(results) {
+    if (!Array.isArray(results) || results.length === 0 || rows.length === 0) return false
+    var confirmed = {}
+    var anyConfirmed = false
+    for (var i = 0; i < results.length; i++) {
+      var item = results[i]
+      if (item && item.status === "confirmed" && item.id) {
+        confirmed[String(item.id)] = item.at || new Date().toISOString()
+        anyConfirmed = true
+      }
+    }
+    if (!anyConfirmed) return false
+    var changed = false
+    var removedEligible = 0
+    var nextRows = rows.map(function(r) {
+      var ts = confirmed[String(r.id)]
+      if (!ts || r.unfollowed_at) return r
+      changed = true
+      if (r.eligible) removedEligible++
+      var copy = Object.assign({}, r)
+      copy.unfollowed_at = ts
+      copy.eligible = false
+      var nextReasons = Array.isArray(r.reasons) ? r.reasons.slice() : []
+      if (nextReasons.indexOf("already_unfollowed") === -1) nextReasons.unshift("already_unfollowed")
+      copy.reasons = nextReasons
+      return copy
+    })
+    if (!changed) return false
+    const savedY = list.contentY
+    rows = nextRows
+    if (removedEligible > 0 && view && view.counts) {
+      var nextView = Object.assign({}, view)
+      nextView.counts = Object.assign({}, view.counts)
+      nextView.counts.selected = Math.max(0, (view.counts.selected || 0) - removedEligible)
+      view = nextView
+    }
+    Qt.callLater(function() {
+      list.contentY = Math.min(savedY, Math.max(0, list.contentHeight - list.height))
+    })
+    return true
   }
 
   function rememberSize() {
@@ -498,8 +548,16 @@ Item {
         if (statusProc.requestAccount !== root.accountId) return
         try {
           var was = root.runActive
-          root.run = JSON.parse(text).run
-          if (was && !root.runActive) { root.refreshView(); root.refreshHistory() }
+          var payload = JSON.parse(text)
+          root.run = payload.run
+          root.applyPruneResults(payload.results)
+          if (was && !root.runActive) {
+            var wasOneOff = root.oneOffUnfollow
+            root.oneOffUnfollow = false
+            root.pendingUnfollowId = ""
+            root.refreshHistory()
+            if (!wasOneOff) root.refreshView()
+          }
         } catch (e) {}
       }
     }
@@ -542,9 +600,12 @@ Item {
     id: actionProc
     property string actionName: ""
     property string requestAccount: ""
+    property bool isOneOff: false
     stdout: StdioCollector { id: actionOut; waitForEnd: true }
     stderr: StdioCollector { id: actionErr; waitForEnd: true }
     onExited: function(code) {
+      var oneOff = isOneOff
+      isOneOff = false
       if (requestAccount !== root.accountId) return
       if (code === 0) {
         root.failed = false
@@ -559,12 +620,13 @@ Item {
           }
         }
       } else {
+        if (oneOff) { root.pendingUnfollowId = ""; root.oneOffUnfollow = false }
         root.failed = true
         root.message = actionErr.text.replace(/^ERR \| x_tool following \| /, "").trim() || root.t("error.action")
       }
       root.refreshStatus()
       if (code === 0 && actionName !== "audit-run" && actionName !== "audit-cancel") {
-        root.refreshView()
+        if (!oneOff) root.refreshView()
         root.refreshHistory()
       }
     }
@@ -1197,6 +1259,8 @@ Item {
               required property int index
               width: list.width
               readonly property bool open: root.expandedId === modelData.id
+              readonly property bool isUnfollowed: !!modelData.unfollowed_at
+              readonly property bool isUnfollowing: root.pendingUnfollowId === modelData.id && (root.runActive || actionProc.running)
               readonly property string selectionReason: root.selectionReason(modelData)
 
               MouseArea {
@@ -1217,15 +1281,27 @@ Item {
                 Row {
                   anchors.fill: parent
                   spacing: Style.space(8)
+                  opacity: follow.isUnfollowed ? 0.52 : 1
                   Label { width: Style.space(48); horizontalAlignment: Text.AlignRight; color: root.dim; font.pixelSize: Style.font.caption
                     text: Commons.I18n.formatNumber(index + 1) }
-                  Label { width: Style.space(18); text: modelData.eligible ? "●" : "○"; color: modelData.eligible ? root.accent : root.dim; font.pixelSize: Style.font.caption }
-                  Label { width: Style.space(170); text: "@" + modelData.handle; font.pixelSize: Style.font.caption }
-                  Label { width: Style.space(220); text: modelData.name; color: root.dim; font.pixelSize: Style.font.caption }
-                  Label { objectName: "followersCell"; width: Style.space(80); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption
+                  Label { width: Style.space(18)
+                    text: follow.isUnfollowed ? "✕" : (follow.isUnfollowing ? "…" : (modelData.eligible ? "●" : "○"))
+                    color: follow.isUnfollowed ? root.dim : ((follow.isUnfollowing || modelData.eligible) ? root.accent : root.dim)
+                    font.pixelSize: Style.font.caption }
+                  Label { width: Style.space(170); text: "@" + modelData.handle; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed }
+                  Label { width: Style.space(220); text: modelData.name; color: root.dim; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed }
+                  Label { objectName: "followersCell"; width: Style.space(80); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed
                     text: root.followersText(modelData.followers) }
-                  Label { width: Style.space(90); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption; text: root.ageText(modelData.inactive_days) }
+                  Label { width: Style.space(90); horizontalAlignment: Text.AlignRight; font.pixelSize: Style.font.caption; font.strikeout: follow.isUnfollowed; text: root.ageText(modelData.inactive_days) }
                   Label { width: Style.space(90); font.pixelSize: Style.font.caption; text: root.flags(modelData) }
+                }
+                Rectangle {
+                  visible: follow.isUnfollowed
+                  anchors.verticalCenter: parent.verticalCenter
+                  x: Style.space(56)
+                  width: parent.width - Style.space(64)
+                  height: 1
+                  color: Qt.rgba(root.dim.r, root.dim.g, root.dim.b, 0.55)
                 }
                 PanelToolTip {
                   objectName: "selectionReasonToolTip"
