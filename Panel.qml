@@ -54,7 +54,8 @@ Item {
   property int minFollowers: setting("minFollowers", 0)
   property bool verified: setting("verified", true)
   property bool likely: setting("likely", false)
-  property bool onlySelected: false
+  property string listTab: "followeds"
+  readonly property bool onlySelected: listTab === "queue"
   property string expandedId: ""
   property var run: null
   property var audit: null
@@ -90,6 +91,11 @@ Item {
     return 0
   }
   readonly property int selectedCount: view ? view.counts.selected : 0
+  readonly property int unfollowedCount: {
+    var count = 0
+    for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].unfollowed_at) count++
+    return count
+  }
   property string sortKey: ""
   property bool sortDesc: false
   function toggleSort(key, defaultDesc) {
@@ -132,7 +138,11 @@ Item {
       return String(a.handle || "").toLowerCase().localeCompare(String(b.handle || "").toLowerCase())
     })
   }
-  readonly property var shownRows: sortRows(onlySelected ? rows.filter(function(r) { return r.eligible }) : rows, sortKey, sortDesc)
+  readonly property var shownRows: sortRows(
+    listTab === "queue" ? rows.filter(function(r) { return r.eligible })
+      : listTab === "unfollowed" ? rows.filter(function(r) { return !!r.unfollowed_at })
+      : rows,
+    sortKey, sortDesc)
 
   // Handles and names come from X. Strip markup before they reach any
   // Omarchy-owned component whose text format this plugin cannot set.
@@ -1186,16 +1196,46 @@ Item {
 
           Row {
             spacing: Style.space(10)
-            PanelSectionHeader { anchors.verticalCenter: parent.verticalCenter; text: root.t("rows.header"); foreground: root.fg }
-            CheckRow {
+            Controls.TabBar {
+              id: listSubTabs
+              objectName: "listSubTabs"
               anchors.verticalCenter: parent.verticalCenter
-              label: root.t("rows.onlySelected")
-              checked: root.onlySelected
-              onToggled: root.onlySelected = !root.onlySelected
+              currentIndex: root.listTab === "unfollowed" ? 2 : (root.listTab === "queue" ? 1 : 0)
+              background: Item {}
+              NavigationTab {
+                objectName: "subtabFolloweds"
+                selected: root.listTab === "followeds"
+                text: strings.t("rows.tabFolloweds").arg(Commons.I18n.formatNumber(root.rows.length))
+                onClicked: {
+                  root.listTab = "followeds"
+                  root.rowConfirmId = ""
+                  list.positionViewAtBeginning()
+                }
+              }
+              NavigationTab {
+                objectName: "subtabUnfollowQueue"
+                selected: root.listTab === "queue"
+                text: strings.t("rows.tabQueue").arg(Commons.I18n.formatNumber(root.selectedCount))
+                onClicked: {
+                  root.listTab = "queue"
+                  root.rowConfirmId = ""
+                  list.positionViewAtBeginning()
+                }
+              }
+              NavigationTab {
+                objectName: "subtabUnfollowed"
+                selected: root.listTab === "unfollowed"
+                text: strings.t("rows.tabUnfollowed").arg(Commons.I18n.formatNumber(root.unfollowedCount))
+                onClicked: {
+                  root.listTab = "unfollowed"
+                  root.rowConfirmId = ""
+                  list.positionViewAtBeginning()
+                }
+              }
             }
             JumpButtons { anchors.verticalCenter: parent.verticalCenter; target: list }
             Label { anchors.verticalCenter: parent.verticalCenter; color: root.dim; font.pixelSize: Style.font.caption
-              text: strings.t("rows.count").arg(Commons.I18n.formatNumber(root.shownRows.length)) + "  ·  " + root.t("rows.legend") }
+              text: root.t("rows.legend") }
           }
 
           // Column headers, aligned with the row cells below.
@@ -1253,6 +1293,13 @@ Item {
             model: root.shownRows
             boundsBehavior: Flickable.StopAtBounds
             Controls.ScrollBar.vertical: BigScrollBar {}
+            Label {
+              anchors.centerIn: parent
+              visible: (root.listTab === "queue" || root.listTab === "unfollowed") && root.shownRows.length === 0 && !root.loading
+              color: root.dim
+              font.pixelSize: Style.font.body
+              text: root.listTab === "unfollowed" ? root.t("rows.unfollowedEmpty") : root.t("rows.queueEmpty")
+            }
             delegate: Column {
               id: follow
               required property var modelData
