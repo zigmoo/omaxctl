@@ -403,6 +403,7 @@ Item {
   readonly property int pickedCount: pickedRows.length
   readonly property var pickedUnfollowableRows: pickedRows.filter(function(r) { return unfollowBlockReason(r) === "" })
   readonly property bool pickedAnyMutual: pickedUnfollowableRows.some(function(r) { return r.follows_you === true })
+  readonly property bool pickedAnyProtected: pickedUnfollowableRows.some(function(r) { return r.protected === true })
   readonly property bool pickedAnyNotKept: pickedRows.some(function(r) { return !r.kept })
   readonly property bool pickedAnyKept: pickedRows.some(function(r) { return !!r.kept })
   function togglePick(row, rowIndex, shiftHeld) {
@@ -440,6 +441,7 @@ Item {
     if (runActive) { failed = true; message = t("menu.busy"); return }
     var ids = targets.map(function(r) { return r.id })
     var includeMutuals = targets.some(function(r) { return r.follows_you === true })
+    var includeProtected = targets.some(function(r) { return r.protected === true })
     clearPicked()
     pendingUnfollowId = ids.length === 1 ? ids[0] : ""
     var qmap = {}
@@ -453,6 +455,7 @@ Item {
       "--max-actions", String(Math.min(ids.length, 1000)), "--target-id", "new", "--reviewer", reviewer
     ]).concat(filterArgs())
     if (includeMutuals) args.push("--include-mutuals")
+    if (includeProtected) args.push("--include-protected")
     if (!runAction(args)) {
       pendingUnfollowId = ""
       oneOffUnfollow = false
@@ -523,13 +526,17 @@ Item {
   function unfollowBlockReason(row) {
     if (!row) return ""
     if (row.kept) return t("menu.blockKept")
-    if (row.protected) return t("menu.blockProtected")
     if (row.unfollowed_at) return t("menu.blockDone")
     return ""
   }
   function unfollowConfirmText(row) {
     if (!row) return ""
-    return strings.t(row.follows_you ? "menu.unfollowConfirmMutual" : "menu.unfollowConfirm").arg(row.handle)
+    var notes = []
+    if (row.follows_you) notes.push(t("menu.blockMutual"))
+    if (row.protected) notes.push(t("menu.blockProtected"))
+    return notes.length > 0
+      ? strings.t("menu.unfollowConfirmNote").arg(row.handle).arg(notes.join(", "))
+      : strings.t("menu.unfollowConfirm").arg(row.handle)
   }
   function openMenu(row, item, x, y) {
     hidePreview()
@@ -552,6 +559,7 @@ Item {
     var args = ["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
       "--max-actions", "1", "--target-id", "new", "--reviewer", reviewer].concat(filterArgs())
     if (row.follows_you) args.push("--include-mutuals")
+    if (row.protected) args.push("--include-protected")
     if (!runAction(args)) {
       pendingUnfollowId = ""
       oneOffUnfollow = false
@@ -1602,17 +1610,16 @@ Item {
             objectName: "followCapacityStrip"
             visible: !!root.account && (root.currentFollowingCount > 0 || root.ownFollowersCount > 0)
             width: parent.width
-            height: capacityRow.implicitHeight + Style.space(8)
+            height: capacityFlow.implicitHeight + Style.space(10)
             radius: Style.cornerRadius
             color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
             border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14)
             border.width: 1
-            Row {
-              id: capacityRow
+            Flow {
+              id: capacityFlow
               anchors { left: parent.left; right: parent.right; margins: Style.space(10); verticalCenter: parent.verticalCenter }
-              spacing: Style.space(10)
+              spacing: Style.space(8)
               Label {
-                anchors.verticalCenter: parent.verticalCenter
                 font.pixelSize: Style.font.caption
                 font.bold: true
                 color: root.potentialNewFollows > 0 ? root.accent : root.fg
@@ -1621,9 +1628,11 @@ Item {
                   : strings.t("capacity.over").arg(Commons.I18n.formatNumber(root.overFollowLimit))
               }
               Label {
-                anchors.verticalCenter: parent.verticalCenter
                 color: root.dim
                 font.pixelSize: Style.font.caption
+                wrapMode: Text.Wrap
+                elide: Text.ElideNone
+                width: Math.min(implicitWidth, capacityFlow.width)
                 text: {
                   const fmt = Commons.I18n.formatNumber
                   var base = strings.t("capacity.detail")
@@ -1855,9 +1864,13 @@ Item {
                 text: eligibleCount === 0
                   ? root.t("bulk.noneUnfollowable")
                   : root.bulkConfirm
-                    ? strings.t(root.pickedAnyMutual ? "bulk.unfollowConfirmMutual" : "bulk.unfollowConfirm").arg(Commons.I18n.formatNumber(eligibleCount))
+                    ? ((root.pickedAnyMutual || root.pickedAnyProtected)
+                        ? strings.t("bulk.unfollowConfirmNote").arg(Commons.I18n.formatNumber(eligibleCount)).arg(
+                            (root.pickedAnyMutual && root.pickedAnyProtected) ? "mutuals & protected"
+                              : (root.pickedAnyMutual ? "mutuals" : "protected"))
+                        : strings.t("bulk.unfollowConfirm").arg(Commons.I18n.formatNumber(eligibleCount)))
                     : strings.t("bulk.unfollow").arg(Commons.I18n.formatNumber(eligibleCount))
-                tooltipText: root.t("run.backupNote")
+                tooltipText: enabled ? root.t("run.backupNote") : ""
                 onClicked: {
                   if (!root.bulkConfirm) root.bulkConfirm = true
                   else root.unfollowPicked()
@@ -2102,7 +2115,7 @@ Item {
                     enabled: block === "" && !root.runActive
                     text: block !== "" ? strings.t("menu.unfollowBlocked").arg(block)
                       : confirming ? root.unfollowConfirmText(modelData) : root.t("menu.unfollowNow")
-                    tooltipText: root.t("run.backupNote")
+                    tooltipText: enabled ? root.t("run.backupNote") : ""
                     onClicked: {
                       if (!confirming) root.rowConfirmId = modelData.id
                       else root.unfollowNow(modelData)
