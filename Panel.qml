@@ -713,21 +713,12 @@ Item {
         anchors { left: parent.left; leftMargin: Style.space(12); verticalCenter: parent.verticalCenter }
         spacing: Style.space(8)
         Label { anchors.verticalCenter: parent.verticalCenter; text: "⠿" }
-        Image {
+        OmaXCtlIcon {
           objectName: "windowPluginIcon"
           anchors.verticalCenter: parent.verticalCenter
           width: Style.font.icon
           height: Style.font.icon
-          sourceSize.width: Math.round(Style.font.icon * 2)
-          sourceSize.height: Math.round(Style.font.icon * 2)
-          smooth: true
-          source: "data:image/svg+xml;utf8," + encodeURIComponent(
-            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">' +
-            '<path d="M7.5 3H3v4.5M16.5 3H21v4.5M21 16.5V21h-4.5M7.5 21H3v-4.5" stroke="' + root.fg + '" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>' +
-            '<path d="M7.8 7.5h2.5l5.9 9h-2.5z" stroke="' + root.fg + '" stroke-width="1.7" stroke-linejoin="round"/>' +
-            '<path d="M16.2 7.5 7.8 16.5" stroke="' + root.fg + '" stroke-width="1.8" stroke-linecap="round"/>' +
-            '</svg>'
-          )
+          ink: root.fg
         }
         Label { anchors.verticalCenter: parent.verticalCenter; text: window.title; font.bold: true }
       }

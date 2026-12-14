@@ -46,7 +46,11 @@ BarWidget {
     id: button
     anchors.fill: parent
     bar: root.bar
-    text: "󰰰"
+    iconComponent: Component {
+      OmaXCtlIcon {
+        ink: button.active && button.useActiveColor ? button.activeColor : button.foreground
+      }
+    }
     active: root.opened || root.running
     tooltipText: root.running ? strings.t("tooltip.running") : strings.t("tooltip")
     onPressed: function(mouseButton) { if (mouseButton === Qt.LeftButton) root.toggle() }
