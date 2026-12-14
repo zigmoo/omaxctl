@@ -48,6 +48,7 @@ Item {
   property string scanId: setting("scanId", "")
   property var view: null
   property var rows: []
+  property var ownProfile: null
   property string tab: "accounts"
   property real windowValue: setting("windowValue", 6)
   property string windowUnit: setting("windowUnit", "months")
@@ -96,6 +97,22 @@ Item {
     for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].unfollowed_at) count++
     return count
   }
+  // Estimated X follow capacity based on X's published 5,000 base / 1.10x ratio rule,
+  // current follow list net of unfolloweds, and queued/picked unfollows.
+  readonly property int ownFollowersCount: (ownProfile && Number.isFinite(ownProfile.followers))
+    ? ownProfile.followers
+    : (account && account.profile_counts && Number.isFinite(account.profile_counts.followers) ? account.profile_counts.followers : 0)
+  readonly property int currentFollowingCount: rows.length > 0
+    ? Math.max(0, rows.length - unfollowedCount)
+    : (ownProfile && Number.isFinite(ownProfile.following_count) ? ownProfile.following_count
+      : (account && account.profile_counts && Number.isFinite(account.profile_counts.following) ? account.profile_counts.following : 0))
+  readonly property int estimatedFollowLimit: Math.max(5000, Math.floor(ownFollowersCount * 1.10))
+  readonly property int potentialNewFollows: Math.max(0, estimatedFollowLimit - currentFollowingCount)
+  readonly property int overFollowLimit: Math.max(0, currentFollowingCount - estimatedFollowLimit)
+  readonly property int plannedUnfollowCount: pickedCount > 0 ? pickedUnfollowableRows.length : selectedCount
+  readonly property int projectedFollowingCount: Math.max(0, currentFollowingCount - plannedUnfollowCount)
+  readonly property int projectedNewFollows: Math.max(0, estimatedFollowLimit - projectedFollowingCount)
+  readonly property int projectedOverLimit: Math.max(0, projectedFollowingCount - estimatedFollowLimit)
   property string sortKey: ""
   property bool sortDesc: false
   function toggleSort(key, defaultDesc) {
@@ -226,6 +243,13 @@ Item {
     }
   }
   function refreshHistory() { if (accountId) run_(historyProc, ["backups", "--account-id", accountId]) }
+  function refreshOwnProfile() {
+    if (!account || !account.handle || ownProfileProc.running) return
+    ownProfileProc.requestHandle = String(account.handle).toLowerCase()
+    ownProfileProc.environment = { PATH: root.toolboxBin + ":" + Quickshell.env("PATH") }
+    ownProfileProc.command = ["env", root.xTool, "following", "profile-preview", "--handle", account.handle]
+    ownProfileProc.running = true
+  }
   function showBackup(id) { run_(backupProc, ["backup-show", "--account-id", accountId, "--backup-id", id]) }
 
   function chooseAccount(id, preferredScan) {
@@ -236,12 +260,12 @@ Item {
     if (accountId !== found.id || scanId !== nextScan) {
       accountId = found.id
       scanId = nextScan
-      view = null; rows = []; run = null; audit = null; history = []; backup = null
+      view = null; rows = []; run = null; audit = null; history = []; backup = null; ownProfile = null
       armed = false; message = ""; failed = false
       clearPicked()
       persist({ accountId: accountId, scanId: scanId })
     }
-    refreshView(); refreshStatus(); refreshHistory()
+    refreshView(); refreshStatus(); refreshHistory(); refreshOwnProfile()
   }
 
   function filtersChanged() {
@@ -822,6 +846,18 @@ Item {
     }
   }
 
+  Process {
+    id: ownProfileProc
+    property string requestHandle: ""
+    stdout: StdioCollector { id: ownProfileOut; waitForEnd: true }
+    onExited: function(code) {
+      if (code !== 0 || !root.account || String(root.account.handle || "").toLowerCase() !== requestHandle) return
+      try {
+        const parsed = JSON.parse(ownProfileOut.text)
+        if (parsed && parsed.ok) root.ownProfile = parsed
+      } catch (e) {}
+    }
+  }
   Process {
     id: previewProc
     property string requestHandle: ""
@@ -1542,6 +1578,58 @@ Item {
           width: parent.width
           height: body.height - y
           spacing: Style.space(8)
+
+          // Follow capacity & potential new follows strip.
+          Rectangle {
+            objectName: "followCapacityStrip"
+            visible: !!root.account && (root.currentFollowingCount > 0 || root.ownFollowersCount > 0)
+            width: parent.width
+            height: capacityRow.implicitHeight + Style.space(8)
+            radius: Style.cornerRadius
+            color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.05)
+            border.color: Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.14)
+            border.width: 1
+            Row {
+              id: capacityRow
+              anchors { left: parent.left; right: parent.right; margins: Style.space(10); verticalCenter: parent.verticalCenter }
+              spacing: Style.space(10)
+              Label {
+                anchors.verticalCenter: parent.verticalCenter
+                font.pixelSize: Style.font.caption
+                font.bold: true
+                color: root.potentialNewFollows > 0 ? root.accent : root.fg
+                text: root.potentialNewFollows > 0
+                  ? strings.t("capacity.available").arg(Commons.I18n.formatNumber(root.potentialNewFollows))
+                  : strings.t("capacity.over").arg(Commons.I18n.formatNumber(root.overFollowLimit))
+              }
+              Label {
+                anchors.verticalCenter: parent.verticalCenter
+                color: root.dim
+                font.pixelSize: Style.font.caption
+                text: {
+                  const fmt = Commons.I18n.formatNumber
+                  var base = strings.t("capacity.detail")
+                    .arg(fmt(root.currentFollowingCount))
+                    .arg(fmt(root.estimatedFollowLimit))
+                    .arg(fmt(root.ownFollowersCount))
+                    .arg(fmt(root.unfollowedCount))
+                  if (root.plannedUnfollowCount > 0) {
+                    var after = root.projectedNewFollows > 0
+                      ? strings.t("capacity.afterAvailable").arg(fmt(root.plannedUnfollowCount)).arg(fmt(root.projectedNewFollows))
+                      : strings.t("capacity.afterOver").arg(fmt(root.plannedUnfollowCount)).arg(fmt(root.projectedOverLimit))
+                    return base + "  ·  " + after
+                  }
+                  return base
+                }
+              }
+            }
+            HoverHandler { id: capacityHover }
+            PanelToolTip {
+              visible: capacityHover.hovered
+              width: Math.min(implicitWidth, Style.space(460))
+              text: root.t("capacity.help")
+            }
+          }
 
           Row {
             spacing: Style.space(12)

@@ -175,5 +175,11 @@
   "bulk.unfollowConfirm": "Back up and unfollow %1 picked?",
   "bulk.unfollowConfirmMutual": "Back up and unfollow %1 picked (includes mutuals)?",
   "bulk.noneUnfollowable": "None unfollowable",
-  "bulk.clear": "Clear"
+  "bulk.clear": "Clear",
+  "capacity.available": "+%1 potential new follows",
+  "capacity.over": "0 new follows (%1 over est. limit)",
+  "capacity.detail": "Following %1 / %2 est. limit (%3 followers · %4 unfollowed)",
+  "capacity.afterAvailable": "After −%1: +%2 headroom",
+  "capacity.afterOver": "After −%1: %2 over",
+  "capacity.help": "Estimated from X's published 5,000 base / 1.10× follower-ratio rule minus your current follow list net of unfolloweds. X does not publish exact private ratio ceilings and also enforces daily/pace limits."
 }
