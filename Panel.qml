@@ -238,6 +238,7 @@ Item {
       scanId = nextScan
       view = null; rows = []; run = null; audit = null; history = []; backup = null
       armed = false; message = ""; failed = false
+      clearPicked()
       persist({ accountId: accountId, scanId: scanId })
     }
     refreshView(); refreshStatus(); refreshHistory()
@@ -360,6 +361,71 @@ Item {
   property string rowConfirmId: ""
   property string pendingUnfollowId: ""
   property bool oneOffUnfollow: false
+  // Multi-select state for ad-hoc group actions (Keep / Unkeep / Unfollow).
+  property var pickedIds: ({})
+  property int lastPickedIndex: -1
+  property bool bulkConfirm: false
+  readonly property var pickedRows: {
+    var out = []
+    for (var i = 0; i < rows.length; i++) if (pickedIds[rows[i].id]) out.push(rows[i])
+    return out
+  }
+  readonly property int pickedCount: pickedRows.length
+  readonly property var pickedUnfollowableRows: pickedRows.filter(function(r) { return unfollowBlockReason(r) === "" })
+  readonly property bool pickedAnyMutual: pickedUnfollowableRows.some(function(r) { return r.follows_you === true })
+  readonly property bool pickedAnyNotKept: pickedRows.some(function(r) { return !r.kept })
+  readonly property bool pickedAnyKept: pickedRows.some(function(r) { return !!r.kept })
+  function togglePick(row, rowIndex, shiftHeld) {
+    if (!row) return
+    bulkConfirm = false
+    var next = Object.assign({}, pickedIds)
+    if (shiftHeld && lastPickedIndex >= 0 && lastPickedIndex < shownRows.length && rowIndex >= 0 && rowIndex < shownRows.length) {
+      var start = Math.min(lastPickedIndex, rowIndex)
+      var end = Math.max(lastPickedIndex, rowIndex)
+      for (var i = start; i <= end; i++) {
+        if (shownRows[i] && shownRows[i].id) next[shownRows[i].id] = true
+      }
+    } else {
+      if (next[row.id]) delete next[row.id]
+      else next[row.id] = true
+    }
+    pickedIds = next
+    lastPickedIndex = rowIndex
+  }
+  function clearPicked() {
+    pickedIds = ({})
+    lastPickedIndex = -1
+    bulkConfirm = false
+  }
+  function keepPicked(keep) {
+    if (actionProc.running || pickedCount === 0) return
+    var ids = pickedRows.filter(function(r) { return keep ? !r.kept : !!r.kept }).map(function(r) { return r.id })
+    if (ids.length === 0) return
+    clearPicked()
+    runAction(["whitelist", "--account-id", accountId, keep ? "--add" : "--remove"].concat(ids).concat(["--reason", "OmaXCtl keep list"]))
+  }
+  function unfollowPicked() {
+    var targets = pickedUnfollowableRows
+    if (actionProc.running || !evidenceEnabled || targets.length === 0) return
+    if (runActive) { failed = true; message = t("menu.busy"); return }
+    var ids = targets.map(function(r) { return r.id })
+    var includeMutuals = targets.some(function(r) { return r.follows_you === true })
+    clearPicked()
+    pendingUnfollowId = ids.length === 1 ? ids[0] : ""
+    oneOffUnfollow = true
+    actionProc.isOneOff = true
+    message = strings.t("status.unfollowGroup").arg(Commons.I18n.formatNumber(ids.length))
+    failed = false
+    var args = ["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids"].concat(ids).concat([
+      "--max-actions", String(Math.min(ids.length, 1000)), "--target-id", "new", "--reviewer", reviewer
+    ]).concat(filterArgs())
+    if (includeMutuals) args.push("--include-mutuals")
+    if (!runAction(args)) {
+      pendingUnfollowId = ""
+      oneOffUnfollow = false
+      actionProc.isOneOff = false
+    }
+  }
   // Realtime hover profile preview card.
   property var previewPendingRow: null
   property point previewPendingAt: Qt.point(0, 0)
@@ -1087,7 +1153,7 @@ Item {
       height: Math.max(0, (window.height - titleBar.height) / root.fit - Style.space(28))
       transform: Scale { xScale: root.fit; yScale: root.fit }
       focus: true
-      Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else if (root.previewRow) root.hidePreview(); else if (root.rowConfirmId) root.rowConfirmId = ""; else root.close() }
+      Keys.onEscapePressed: { if (root.menuRow) root.menuRow = null; else if (root.previewRow) root.hidePreview(); else if (root.bulkConfirm) root.bulkConfirm = false; else if (root.pickedCount > 0) root.clearPicked(); else if (root.rowConfirmId) root.rowConfirmId = ""; else root.close() }
       Keys.onPressed: function(event) {
         if ((event.modifiers & Qt.ControlModifier) !== 0) {
           if (event.key === Qt.Key_Plus || event.key === Qt.Key_Equal) {
@@ -1642,9 +1708,99 @@ Item {
               text: root.t("rows.legend") }
           }
 
+          // Ad-hoc multi-select action bar (visible when 1+ accounts are checked).
+          Rectangle {
+            objectName: "bulkActionBar"
+            visible: root.pickedCount > 0
+            width: parent.width
+            height: bulkRow.implicitHeight + Style.space(10)
+            radius: Style.cornerRadius
+            color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.12)
+            border.color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.4)
+            border.width: 1
+            Row {
+              id: bulkRow
+              anchors { left: parent.left; leftMargin: Style.space(10); verticalCenter: parent.verticalCenter }
+              spacing: Style.space(8)
+              Label {
+                anchors.verticalCenter: parent.verticalCenter
+                font.bold: true
+                color: root.accent
+                text: strings.t("bulk.selected").arg(Commons.I18n.formatNumber(root.pickedCount))
+              }
+              Button {
+                bordered: true
+                visible: root.pickedAnyNotKept
+                text: root.t("bulk.keep")
+                onClicked: root.keepPicked(true)
+              }
+              Button {
+                bordered: true
+                visible: root.pickedAnyKept
+                text: root.t("bulk.unkeep")
+                onClicked: root.keepPicked(false)
+              }
+              Button {
+                objectName: "bulkUnfollowButton"
+                readonly property int eligibleCount: root.pickedUnfollowableRows.length
+                bordered: true
+                active: root.bulkConfirm
+                enabled: eligibleCount > 0 && !root.runActive
+                text: eligibleCount === 0
+                  ? root.t("bulk.noneUnfollowable")
+                  : root.bulkConfirm
+                    ? strings.t(root.pickedAnyMutual ? "bulk.unfollowConfirmMutual" : "bulk.unfollowConfirm").arg(Commons.I18n.formatNumber(eligibleCount))
+                    : strings.t("bulk.unfollow").arg(Commons.I18n.formatNumber(eligibleCount))
+                tooltipText: root.t("run.backupNote")
+                onClicked: {
+                  if (!root.bulkConfirm) root.bulkConfirm = true
+                  else root.unfollowPicked()
+                }
+              }
+              Button {
+                bordered: true
+                visible: root.bulkConfirm
+                text: root.t("run.cancel")
+                onClicked: root.bulkConfirm = false
+              }
+              Button {
+                bordered: true
+                text: root.t("bulk.clear")
+                onClicked: root.clearPicked()
+              }
+            }
+          }
+
           // Column headers, aligned with the row cells below.
           Row {
             spacing: Style.space(8)
+            Item {
+              width: Style.space(20)
+              height: Style.space(16)
+              Rectangle {
+                anchors.centerIn: parent
+                width: Style.space(14)
+                height: Style.space(14)
+                radius: 3
+                color: root.pickedCount > 0 ? root.accent : "transparent"
+                border.color: root.pickedCount > 0 ? root.accent : root.dim
+                border.width: 1
+                Label {
+                  anchors.centerIn: parent
+                  visible: root.pickedCount > 0
+                  font.pixelSize: Math.max(9, Style.font.caption - 1)
+                  font.bold: true
+                  color: Commons.Color.popups.background
+                  text: "−"
+                }
+              }
+              MouseArea {
+                anchors.fill: parent
+                enabled: root.pickedCount > 0
+                cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.clearPicked()
+              }
+            }
             Repeater {
               model: [
                 { key: "cols.index", sort: "index", defaultDesc: true, width: 48, right: true },
@@ -1710,6 +1866,7 @@ Item {
               required property int index
               width: list.width
               readonly property bool open: root.expandedId === modelData.id
+              readonly property bool isPicked: !!root.pickedIds[modelData.id]
               readonly property bool isUnfollowed: !!modelData.unfollowed_at
               readonly property bool isUnfollowing: root.pendingUnfollowId === modelData.id && (root.runActive || actionProc.running)
               readonly property string selectionReason: root.selectionReason(modelData)
@@ -1724,16 +1881,51 @@ Item {
                 onClicked: function(mouse) {
                   root.hidePreview()
                   if (mouse.button === Qt.RightButton) root.openMenu(modelData, this, mouse.x, mouse.y)
-                  else {
+                  else if ((mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0) {
+                    root.togglePick(modelData, index, (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                  } else {
                     root.rowConfirmId = ""
                     root.expandedId = follow.open ? "" : modelData.id
                   }
                 }
-                Rectangle { anchors.fill: parent; color: parent.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent" }
+                Rectangle {
+                  anchors.fill: parent
+                  color: follow.isPicked ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, parent.containsMouse ? 0.2 : 0.14)
+                    : (parent.containsMouse ? Qt.rgba(root.fg.r, root.fg.g, root.fg.b, 0.08) : "transparent")
+                }
                 Row {
                   anchors.fill: parent
                   spacing: Style.space(8)
                   opacity: follow.isUnfollowed ? 0.52 : 1
+                  Item {
+                    width: Style.space(20)
+                    height: parent.height
+                    Rectangle {
+                      anchors.centerIn: parent
+                      width: Style.space(14)
+                      height: Style.space(14)
+                      radius: 3
+                      color: follow.isPicked ? root.accent : "transparent"
+                      border.color: follow.isPicked ? root.accent : root.dim
+                      border.width: 1
+                      Label {
+                        anchors.centerIn: parent
+                        visible: follow.isPicked
+                        font.pixelSize: Math.max(9, Style.font.caption - 1)
+                        font.bold: true
+                        color: Commons.Color.popups.background
+                        text: "✓"
+                      }
+                    }
+                    MouseArea {
+                      anchors.fill: parent
+                      cursorShape: Qt.PointingHandCursor
+                      onClicked: function(mouse) {
+                        root.hidePreview()
+                        root.togglePick(modelData, index, (mouse.modifiers & Qt.ShiftModifier) !== 0)
+                      }
+                    }
+                  }
                   Label { width: Style.space(48); horizontalAlignment: Text.AlignRight; color: root.dim; font.pixelSize: Style.font.caption
                     text: Commons.I18n.formatNumber(index + 1) }
                   Label { width: Style.space(18)

@@ -129,6 +129,7 @@
   "menu.blockDone": "already unfollowed",
   "menu.busy": "A batch is running; wait for it or cancel it first",
   "status.unfollowOne": "Backing up the follows list, then unfollowing @%1…",
+  "status.unfollowGroup": "Backing up the follows list, then unfollowing %1 picked accounts…",
   "tab.about": "About",
   "about.intro.body": "OmaXCtl finds the accounts you follow on X that have gone quiet and unfollows them in small, paced, backed-up batches, so you get under X's follow limit without losing the people who matter. This window is only the controls. The work is done by the x_tool engine in the DIL toolbox (x_tool following …), which this window runs and reads. OmaXCtl never clicks X itself.",
   "about.audit.title": "1. Audit: build the list of who you follow",
@@ -166,5 +167,13 @@
   "preview.inactive": "Inactive %1",
   "preview.loading": "Loading live profile…",
   "preview.live": "Live from X",
-  "preview.cached": "Cached scan data"
+  "preview.cached": "Cached scan data",
+  "bulk.selected": "%1 selected",
+  "bulk.keep": "Keep",
+  "bulk.unkeep": "Remove keep",
+  "bulk.unfollow": "Unfollow %1",
+  "bulk.unfollowConfirm": "Back up and unfollow %1 picked?",
+  "bulk.unfollowConfirmMutual": "Back up and unfollow %1 picked (includes mutuals)?",
+  "bulk.noneUnfollowable": "None unfollowable",
+  "bulk.clear": "Clear"
 }
