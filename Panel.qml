@@ -363,10 +363,13 @@ Item {
   function unfollowBlockReason(row) {
     if (!row) return ""
     if (row.kept) return t("menu.blockKept")
-    if (row.follows_you) return t("menu.blockMutual")
     if (row.protected) return t("menu.blockProtected")
     if (row.unfollowed_at) return t("menu.blockDone")
     return ""
+  }
+  function unfollowConfirmText(row) {
+    if (!row) return ""
+    return strings.t(row.follows_you ? "menu.unfollowConfirmMutual" : "menu.unfollowConfirm").arg(row.handle)
   }
   function openMenu(row, item, x, y) {
     menuRow = row
@@ -382,8 +385,10 @@ Item {
     oneOffUnfollow = true
     actionProc.isOneOff = true
     message = strings.t("status.unfollowOne").arg(row.handle); failed = false
-    if (!runAction(["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
-      "--max-actions", "1", "--target-id", "new", "--reviewer", reviewer].concat(filterArgs()))) {
+    var args = ["prune-run", "--scan-id", scanId, "--account-id", accountId, "--ids", row.id,
+      "--max-actions", "1", "--target-id", "new", "--reviewer", reviewer].concat(filterArgs())
+    if (row.follows_you) args.push("--include-mutuals")
+    if (!runAction(args)) {
       pendingUnfollowId = ""
       oneOffUnfollow = false
       actionProc.isOneOff = false
@@ -1056,7 +1061,7 @@ Item {
             readonly property string block: root.unfollowBlockReason(root.menuRow)
             enabled: block === "" && !root.runActive
             text: block !== "" ? strings.t("menu.unfollowBlocked").arg(block)
-              : root.menuConfirm ? strings.t("menu.unfollowConfirm").arg(root.menuRow ? root.menuRow.handle : "") : root.t("menu.unfollowNow")
+              : root.menuConfirm ? root.unfollowConfirmText(root.menuRow) : root.t("menu.unfollowNow")
             danger: root.menuConfirm
             onActivated: { if (!root.menuConfirm) root.menuConfirm = true; else root.unfollowNow(root.menuRow) }
           }
@@ -1288,12 +1293,11 @@ Item {
 
           Row {
             spacing: Style.space(10)
-            Controls.TabBar {
+            Row {
               id: listSubTabs
               objectName: "listSubTabs"
               anchors.verticalCenter: parent.verticalCenter
-              currentIndex: root.listTab === "unfollowed" ? 2 : (root.listTab === "queue" ? 1 : 0)
-              background: Item {}
+              spacing: Style.space(2)
               NavigationTab {
                 objectName: "subtabFolloweds"
                 selected: root.listTab === "followeds"
@@ -1474,7 +1478,7 @@ Item {
                     active: confirming
                     enabled: block === "" && !root.runActive
                     text: block !== "" ? strings.t("menu.unfollowBlocked").arg(block)
-                      : confirming ? strings.t("menu.unfollowConfirm").arg(modelData.handle) : root.t("menu.unfollowNow")
+                      : confirming ? root.unfollowConfirmText(modelData) : root.t("menu.unfollowNow")
                     tooltipText: root.t("run.backupNote")
                     onClicked: {
                       if (!confirming) root.rowConfirmId = modelData.id
