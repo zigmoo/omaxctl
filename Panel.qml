@@ -92,6 +92,8 @@ Item {
     return 0
   }
   readonly property int selectedCount: view ? view.counts.selected : 0
+  readonly property int activeQueueCount: Object.keys(activeQueueIds).length
+  readonly property int queueTabCount: runActive && activeQueueCount > 0 ? activeQueueCount : selectedCount
   readonly property int unfollowedCount: {
     var count = 0
     for (var i = 0; i < rows.length; i++) if (rows[i] && rows[i].unfollowed_at) count++
@@ -156,7 +158,10 @@ Item {
     })
   }
   readonly property var shownRows: sortRows(
-    listTab === "queue" ? rows.filter(function(r) { return r.eligible })
+    listTab === "queue"
+      ? (runActive && activeQueueCount > 0
+          ? rows.filter(function(r) { return !!activeQueueIds[r.id] && !r.unfollowed_at })
+          : rows.filter(function(r) { return r.eligible }))
       : listTab === "unfollowed" ? rows.filter(function(r) { return !!r.unfollowed_at })
       : rows,
     sortKey, sortDesc)
@@ -385,6 +390,7 @@ Item {
   property string rowConfirmId: ""
   property string pendingUnfollowId: ""
   property bool oneOffUnfollow: false
+  property var activeQueueIds: ({})
   // Multi-select state for ad-hoc group actions (Keep / Unkeep / Unfollow).
   property var pickedIds: ({})
   property int lastPickedIndex: -1
@@ -436,6 +442,9 @@ Item {
     var includeMutuals = targets.some(function(r) { return r.follows_you === true })
     clearPicked()
     pendingUnfollowId = ids.length === 1 ? ids[0] : ""
+    var qmap = {}
+    for (var i = 0; i < ids.length; i++) qmap[ids[i]] = true
+    activeQueueIds = qmap
     oneOffUnfollow = true
     actionProc.isOneOff = true
     message = strings.t("status.unfollowGroup").arg(Commons.I18n.formatNumber(ids.length))
@@ -534,6 +543,9 @@ Item {
     if (actionProc.running || !evidenceEnabled) return
     if (runActive) { failed = true; message = t("menu.busy"); return }
     pendingUnfollowId = row.id
+    var singleQ = {}
+    singleQ[row.id] = true
+    activeQueueIds = singleQ
     oneOffUnfollow = true
     actionProc.isOneOff = true
     message = strings.t("status.unfollowOne").arg(row.handle); failed = false
@@ -764,11 +776,17 @@ Item {
           var was = root.runActive
           var payload = JSON.parse(text)
           root.run = payload.run
+          var nextQueue = {}
+          if (root.runActive && Array.isArray(payload.queue_ids)) {
+            for (var qi = 0; qi < payload.queue_ids.length; qi++) nextQueue[String(payload.queue_ids[qi])] = true
+          }
+          root.activeQueueIds = nextQueue
           root.applyPruneResults(payload.results)
           if (was && !root.runActive) {
             var wasOneOff = root.oneOffUnfollow
             root.oneOffUnfollow = false
             root.pendingUnfollowId = ""
+            root.activeQueueIds = ({})
             root.refreshHistory()
             if (!wasOneOff) root.refreshView()
           }
@@ -1773,7 +1791,7 @@ Item {
               NavigationTab {
                 objectName: "subtabUnfollowQueue"
                 selected: root.listTab === "queue"
-                text: strings.t("rows.tabQueue").arg(Commons.I18n.formatNumber(root.selectedCount))
+                text: strings.t("rows.tabQueue").arg(Commons.I18n.formatNumber(root.queueTabCount))
                 onClicked: {
                   root.listTab = "queue"
                   root.rowConfirmId = ""
@@ -1956,7 +1974,7 @@ Item {
               readonly property bool open: root.expandedId === modelData.id
               readonly property bool isPicked: !!root.pickedIds[modelData.id]
               readonly property bool isUnfollowed: !!modelData.unfollowed_at
-              readonly property bool isUnfollowing: root.pendingUnfollowId === modelData.id && (root.runActive || actionProc.running)
+              readonly property bool isUnfollowing: (root.runActive && ((root.run && root.run.current && root.run.current.id === modelData.id) || root.pendingUnfollowId === modelData.id)) || (actionProc.running && root.pendingUnfollowId === modelData.id)
               readonly property string selectionReason: root.selectionReason(modelData)
 
               MouseArea {
