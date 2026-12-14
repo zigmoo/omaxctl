@@ -1176,10 +1176,35 @@ Item {
               width: parent.width - Style.space(54)
               anchors.verticalCenter: parent.verticalCenter
               spacing: Style.space(2)
-              Label {
+              Row {
                 width: parent.width
-                font.bold: true
-                text: (root.previewData && root.previewData.name) || (root.previewRow ? root.previewRow.name || "@" + root.previewRow.handle : "")
+                spacing: Style.space(6)
+                Label {
+                  width: Math.min(implicitWidth, parent.width - (verifiedBadge.visible ? verifiedBadge.implicitWidth + Style.space(6) : 0))
+                  font.bold: true
+                  text: (root.previewData && root.previewData.name) || (root.previewRow ? root.previewRow.name || "@" + root.previewRow.handle : "")
+                }
+                Rectangle {
+                  id: verifiedBadge
+                  readonly property string vtype: root.previewData && root.previewData.verified_type ? root.previewData.verified_type : ""
+                  readonly property bool isGold: vtype === "Business"
+                  readonly property bool isGov: vtype === "Government"
+                  readonly property bool isBlue: !isGold && !isGov && !!(root.previewData && root.previewData.blue_verified)
+                  visible: isGold || isGov || isBlue
+                  anchors.verticalCenter: parent.verticalCenter
+                  implicitWidth: verifiedLabel.implicitWidth + Style.space(8)
+                  implicitHeight: verifiedLabel.implicitHeight + Style.space(2)
+                  radius: height / 2
+                  color: isGold ? "#e8b923" : (isGov ? "#8b949e" : "#1d9bf0")
+                  Label {
+                    id: verifiedLabel
+                    anchors.centerIn: parent
+                    font.pixelSize: Math.max(9, Style.font.caption - 1)
+                    font.bold: true
+                    color: verifiedBadge.isGold ? "#14161a" : "#ffffff"
+                    text: verifiedBadge.isGold ? "✓ Gold" : (verifiedBadge.isGov ? "✓ Gov" : "✓ Blue")
+                  }
+                }
               }
               Label {
                 width: parent.width
@@ -1223,7 +1248,8 @@ Item {
             width: parent.width
             visible: !!(root.previewData && root.previewData.bio)
             wrapMode: Text.Wrap
-            maximumLineCount: 4
+            elide: Text.ElideNone
+            maximumLineCount: 5
             font.pixelSize: Style.font.caption
             text: root.previewData && root.previewData.bio ? root.previewData.bio : ""
           }
@@ -1233,9 +1259,14 @@ Item {
             visible: text.length > 0
             color: root.dim
             font.pixelSize: Style.font.caption
+            wrapMode: Text.Wrap
             text: {
               var parts = []
-              if (root.previewData && root.previewData.location) parts.push(root.previewData.location)
+              var loc = root.previewData ? (root.previewData.location || "") : ""
+              var based = root.previewData ? (root.previewData.account_based_in || "") : ""
+              if (loc) parts.push("󰍎 " + loc)
+              if (based && based.toLowerCase() !== loc.toLowerCase()) parts.push(based)
+              if (root.previewData && root.previewData.website) parts.push(root.previewData.website)
               var joined = root.previewData ? root.joinedText(root.previewData.created_at) : ""
               if (joined) parts.push(strings.t("preview.joined").arg(joined))
               return parts.join(" · ")
